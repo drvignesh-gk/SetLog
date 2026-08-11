@@ -1,0 +1,10 @@
+import { NextResponse } from "next/server";
+import { supabaseAdmin } from "@/lib/supabaseAdmin";
+
+// DELETE: remove a single drill from its group
+export async function DELETE(_req, { params }) {
+  const sb = supabaseAdmin();
+  const { error } = await sb.from("drills").delete().eq("id", params.id);
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ ok: true });
+}

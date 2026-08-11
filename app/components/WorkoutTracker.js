@@ -1,0 +1,1091 @@
+"use client";
+
+import React, { useState, useEffect, useCallback } from "react";
+import { Plus, X, Dumbbell, ClipboardList, Trash2, Copy, TrendingUp, ArrowRight, LayoutDashboard, Scale } from "lucide-react";
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
+
+const ACCENT = "#D4FF3D";
+const STEEL = "#5B7C99";
+const LB_PER_KG = 2.20462;
+
+function round1(n) {
+  return Math.round(n * 10) / 10;
+}
+// kg (from the DB) -> a display string in the given unit
+function kgToDisplay(kg, unit) {
+  if (kg === null || kg === undefined || kg === "") return "";
+  const n = typeof kg === "number" ? kg : parseFloat(kg);
+  if (isNaN(n)) return "";
+  return unit === "kg" ? String(n) : String(round1(n * LB_PER_KG));
+}
+// a display string (in the given unit) -> kg for the API
+function displayToKg(val, unit) {
+  const n = parseFloat(val);
+  if (isNaN(n)) return null;
+  return unit === "kg" ? n : n / LB_PER_KG;
+}
+// Bulk-convert an already-loaded display string between units (used on unit toggle)
+function convertDisplay(val, fromUnit, toUnit) {
+  if (fromUnit === toUnit) return val;
+  const n = parseFloat(val);
+  if (isNaN(n)) return val;
+  const factor = fromUnit === "kg" ? LB_PER_KG : 1 / LB_PER_KG;
+  return String(round1(n * factor));
+}
+
+function todayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+function getWeekStart(dateStr) {
+  const d = new Date(dateStr + "T00:00:00");
+  const day = (d.getDay() + 6) % 7; // Mon = 0
+  d.setDate(d.getDate() - day);
+  return d;
+}
+function getWeekKey(dateStr) {
+  return getWeekStart(dateStr).toISOString().slice(0, 10);
+}
+function weekLabel(dateStr) {
+  const start = getWeekStart(dateStr);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 6);
+  const fmt = (dt) => dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${fmt(start)} \u2013 ${fmt(end)}`;
+}
+function monthKey(dateStr) {
+  return dateStr.slice(0, 7);
+}
+function monthLabel(monthKeyStr) {
+  const d = new Date(monthKeyStr + "-01T00:00:00");
+  return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+}
+
+// Estimated 1RM (Epley) — combines weight and reps into one comparable score.
+// Unit-agnostic as long as every value fed in is in the same unit (which it always
+// is here, since local state is kept in the current display unit for all dates).
+function combinedScore(weight, reps) {
+  return weight * (1 + reps / 30);
+}
+function bestSetForDrill(logs, dates, drillName) {
+  let best = null;
+  const target = drillName.trim().toLowerCase();
+  dates.forEach((dateStr) => {
+    (logs[dateStr] || []).forEach((row) => {
+      if (row.name.trim().toLowerCase() !== target) return;
+      row.sets.forEach((s) => {
+        const w = parseFloat(s.weight);
+        const r = parseFloat(s.reps);
+        if (!isNaN(w) && !isNaN(r) && w > 0 && r > 0) {
+          const score = combinedScore(w, r);
+          if (!best || score > best.score) best = { weight: w, reps: r, score };
+        }
+      });
+    });
+  });
+  return best;
+}
+function groupScoreForWeek(logs, weekObj, drillNames) {
+  let sum = 0;
+  let count = 0;
+  drillNames.forEach((name) => {
+    const best = bestSetForDrill(logs, weekObj.dates, name);
+    if (best) {
+      sum += best.score;
+      count += 1;
+    }
+  });
+  return count > 0 ? { sum, count } : null;
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `Request failed: ${path}`);
+  }
+  return res.json();
+}
+
+export default function WorkoutTracker() {
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+
+  const [tab, setTab] = useState("log");
+  const [weightUnit, setWeightUnit] = useState("kg");
+
+  // groupsList: [{ id, name, drills: [{id, name}] }]
+  const [groupsList, setGroupsList] = useState([]);
+  const [date, setDate] = useState(todayStr());
+  // logs: { [date]: [{ id, name, sets: [{ id, weight, reps }] }] } — weight/reps in current weightUnit
+  const [logs, setLogs] = useState({});
+  // bodyWeights: { [date]: displayValue } — in current weightUnit
+  const [bodyWeights, setBodyWeights] = useState({});
+
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newDrillDraft, setNewDrillDraft] = useState({});
+
+  const [progGroup, setProgGroup] = useState("");
+  const [progStartWeek, setProgStartWeek] = useState("");
+  const [progEndWeek, setProgEndWeek] = useState("");
+
+  const [newWeightDate, setNewWeightDate] = useState(getWeekStart(todayStr()).toISOString().slice(0, 10));
+  const [newWeightVal, setNewWeightVal] = useState("");
+  const [weightMonth, setWeightMonth] = useState("");
+
+  const [dashMonth, setDashMonth] = useState("");
+  const [dashGroup, setDashGroup] = useState("");
+
+  // ---- Initial load ----
+  useEffect(() => {
+    (async () => {
+      try {
+        const [settingsRes, groupsRes, entriesRes, weightsRes] = await Promise.all([
+          api("/api/settings"),
+          api("/api/groups"),
+          api("/api/entries?all=1"),
+          api("/api/body-weights"),
+        ]);
+
+        const unit = settingsRes.settings.weight_unit;
+        setWeightUnit(unit);
+        setGroupsList(groupsRes.groups);
+
+        const logsObj = {};
+        entriesRes.entries.forEach((e) => {
+          if (!logsObj[e.entry_date]) logsObj[e.entry_date] = [];
+          logsObj[e.entry_date].push({
+            id: e.id,
+            name: e.drill_name,
+            sets: [1, 2, 3, 4].map((n) => {
+              const s = e.sets.find((x) => x.set_number === n);
+              return {
+                id: s ? s.id : null,
+                weight: s ? kgToDisplay(s.weight_kg, unit) : "",
+                reps: s && s.reps != null ? String(s.reps) : "",
+              };
+            }),
+          });
+        });
+        setLogs(logsObj);
+
+        const bw = {};
+        weightsRes.bodyWeights.forEach((w) => {
+          bw[w.entry_date] = kgToDisplay(w.weight_kg, unit);
+        });
+        setBodyWeights(bw);
+      } catch (err) {
+        setLoadError(err.message || "Failed to load data");
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+
+  const dayRows = logs[date] || [];
+
+  const weekMap = {};
+  Object.keys(logs)
+    .sort()
+    .forEach((dateStr) => {
+      if ((logs[dateStr] || []).length === 0) return;
+      const key = getWeekKey(dateStr);
+      if (!weekMap[key]) weekMap[key] = { key, label: weekLabel(dateStr), dates: [] };
+      weekMap[key].dates.push(dateStr);
+    });
+  const weeksList = Object.values(weekMap).sort((a, b) => (a.key < b.key ? -1 : 1));
+
+  const startWeekObj = weeksList.find((w) => w.key === progStartWeek);
+  const endWeekObj = weeksList.find((w) => w.key === progEndWeek);
+  const groupDrillNames = (groupName) => {
+    const g = groupsList.find((g) => g.name === groupName);
+    return g ? g.drills.map((d) => d.name) : [];
+  };
+  const progDrills = progGroup ? groupDrillNames(progGroup) : [];
+
+  const progressRows =
+    startWeekObj && endWeekObj
+      ? progDrills.map((drillName) => {
+          const start = bestSetForDrill(logs, startWeekObj.dates, drillName);
+          const end = bestSetForDrill(logs, endWeekObj.dates, drillName);
+          const pct = start && end && start.score > 0 ? ((end.score - start.score) / start.score) * 100 : null;
+          return { drillName, start, end, pct };
+        })
+      : [];
+  const scoredRows = progressRows.filter((r) => r.start && r.end);
+  const overallStartSum = scoredRows.reduce((a, r) => a + r.start.score, 0);
+  const overallEndSum = scoredRows.reduce((a, r) => a + r.end.score, 0);
+  const overallPct = overallStartSum > 0 ? ((overallEndSum - overallStartSum) / overallStartSum) * 100 : null;
+
+  const monthSet = new Set();
+  Object.keys(logs).forEach((d) => {
+    if ((logs[d] || []).length > 0) monthSet.add(monthKey(d));
+  });
+  const monthsList = Array.from(monthSet).sort();
+
+  const workoutDaysInMonth = dashMonth
+    ? Object.keys(logs).filter((d) => monthKey(d) === dashMonth && (logs[d] || []).length > 0).length
+    : 0;
+  const monthWeeks = dashMonth ? weeksList.filter((w) => w.dates.some((d) => monthKey(d) === dashMonth)) : [];
+  const dashDrills = dashGroup ? groupDrillNames(dashGroup) : [];
+  const weekProgression = monthWeeks.map((w, i) => {
+    const scoreObj = dashGroup ? groupScoreForWeek(logs, w, dashDrills) : null;
+    const prevScoreObj = dashGroup && i > 0 ? groupScoreForWeek(logs, monthWeeks[i - 1], dashDrills) : null;
+    const pct =
+      scoreObj && prevScoreObj && prevScoreObj.sum > 0 ? ((scoreObj.sum - prevScoreObj.sum) / prevScoreObj.sum) * 100 : null;
+    return { week: w, scoreObj, pct };
+  });
+  const chartData = weekProgression.filter((wp) => wp.scoreObj).map((wp) => ({ week: wp.week.label, score: Math.round(wp.scoreObj.sum) }));
+
+  const weightDates = Object.keys(bodyWeights).sort();
+  const firstWeight = weightDates.length ? parseFloat(bodyWeights[weightDates[0]]) : null;
+  const lastWeight = weightDates.length ? parseFloat(bodyWeights[weightDates[weightDates.length - 1]]) : null;
+  const weightPct = firstWeight && lastWeight && firstWeight > 0 ? ((lastWeight - firstWeight) / firstWeight) * 100 : null;
+
+  const weightMonthSet = new Set(Object.keys(bodyWeights).map(monthKey));
+  const weightMonthsList = Array.from(weightMonthSet).sort();
+  const monthWeightDates = weightMonth ? Object.keys(bodyWeights).filter((d) => monthKey(d) === weightMonth).sort() : [];
+  const monthStartWeight = monthWeightDates.length ? parseFloat(bodyWeights[monthWeightDates[0]]) : null;
+  const monthEndWeight = monthWeightDates.length ? parseFloat(bodyWeights[monthWeightDates[monthWeightDates.length - 1]]) : null;
+  const monthWeightPct =
+    monthStartWeight && monthEndWeight && monthStartWeight > 0 ? ((monthEndWeight - monthStartWeight) / monthStartWeight) * 100 : null;
+
+  // ---- Mutations ----
+
+  async function handleUnitChange(newUnit) {
+    if (newUnit === weightUnit) return;
+    setLogs((prev) => {
+      const next = {};
+      Object.keys(prev).forEach((d) => {
+        next[d] = prev[d].map((row) => ({
+          ...row,
+          sets: row.sets.map((s) => ({ ...s, weight: convertDisplay(s.weight, weightUnit, newUnit) })),
+        }));
+      });
+      return next;
+    });
+    setBodyWeights((prev) => {
+      const next = {};
+      Object.keys(prev).forEach((d) => {
+        next[d] = convertDisplay(prev[d], weightUnit, newUnit);
+      });
+      return next;
+    });
+    setWeightUnit(newUnit);
+    try {
+      await api("/api/settings", { method: "PUT", body: JSON.stringify({ weight_unit: newUnit }) });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  function setDayRows(rows) {
+    setLogs((prev) => ({ ...prev, [date]: rows }));
+  }
+
+  async function loadGroup(groupName) {
+    const names = groupDrillNames(groupName);
+    const existingNames = new Set(dayRows.map((r) => r.name));
+    const toAdd = names.filter((n) => !existingNames.has(n));
+    for (const name of toAdd) {
+      try {
+        const { entry } = await api("/api/entries", {
+          method: "POST",
+          body: JSON.stringify({ entry_date: date, drill_name: name }),
+        });
+        setLogs((prev) => ({
+          ...prev,
+          [date]: [
+            ...(prev[date] || []),
+            {
+              id: entry.id,
+              name: entry.drill_name,
+              sets: entry.sets.map((s) => ({ id: s.id, weight: "", reps: "" })),
+            },
+          ],
+        }));
+      } catch (err) {
+        setLoadError(err.message);
+      }
+    }
+  }
+
+  async function addManualRow() {
+    try {
+      const { entry } = await api("/api/entries", {
+        method: "POST",
+        body: JSON.stringify({ entry_date: date, drill_name: "" }),
+      });
+      setLogs((prev) => ({
+        ...prev,
+        [date]: [
+          ...(prev[date] || []),
+          { id: entry.id, name: "", sets: entry.sets.map((s) => ({ id: s.id, weight: "", reps: "" })) },
+        ],
+      }));
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  function updateRowNameLocal(id, name) {
+    setDayRows(dayRows.map((r) => (r.id === id ? { ...r, name } : r)));
+  }
+  async function commitRowName(id, name) {
+    try {
+      await api(`/api/entries/${id}`, { method: "PUT", body: JSON.stringify({ drill_name: name }) });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  function updateSetLocal(id, setIdx, field, value) {
+    setDayRows(
+      dayRows.map((r) =>
+        r.id === id ? { ...r, sets: r.sets.map((s, i) => (i === setIdx ? { ...s, [field]: value } : s)) } : r
+      )
+    );
+  }
+  async function commitSet(rowId, setIdx) {
+    const row = (logs[date] || []).find((r) => r.id === rowId);
+    if (!row) return;
+    const s = row.sets[setIdx];
+    if (!s.id) return;
+    const payload = {};
+    payload.weight_kg = s.weight === "" ? "" : displayToKg(s.weight, weightUnit);
+    payload.reps = s.reps === "" ? "" : parseInt(s.reps, 10);
+    try {
+      await api(`/api/sets/${s.id}`, { method: "PUT", body: JSON.stringify(payload) });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function removeRow(id) {
+    setDayRows(dayRows.filter((r) => r.id !== id));
+    try {
+      await api(`/api/entries/${id}`, { method: "DELETE" });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function addGroup() {
+    const name = newGroupName.trim();
+    if (!name || groupsList.some((g) => g.name === name)) return;
+    try {
+      const { group } = await api("/api/groups", { method: "POST", body: JSON.stringify({ name }) });
+      setGroupsList([...groupsList, { ...group, drills: [] }]);
+      setNewGroupName("");
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function removeGroup(id) {
+    setGroupsList(groupsList.filter((g) => g.id !== id));
+    try {
+      await api(`/api/groups/${id}`, { method: "DELETE" });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function addDrillToGroup(group) {
+    const text = (newDrillDraft[group.name] || "").trim();
+    if (!text) return;
+    try {
+      const { drill } = await api("/api/drills", {
+        method: "POST",
+        body: JSON.stringify({ group_id: group.id, name: text }),
+      });
+      setGroupsList(groupsList.map((g) => (g.id === group.id ? { ...g, drills: [...g.drills, drill] } : g)));
+      setNewDrillDraft({ ...newDrillDraft, [group.name]: "" });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function removeDrillFromGroup(group, drillId) {
+    setGroupsList(groupsList.map((g) => (g.id === group.id ? { ...g, drills: g.drills.filter((d) => d.id !== drillId) } : g)));
+    try {
+      await api(`/api/drills/${drillId}`, { method: "DELETE" });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function addBodyWeight() {
+    const w = parseFloat(newWeightVal);
+    if (!newWeightDate || isNaN(w) || w <= 0) return;
+    setBodyWeights((prev) => ({ ...prev, [newWeightDate]: String(w) }));
+    setNewWeightVal("");
+    try {
+      await api("/api/body-weights", {
+        method: "POST",
+        body: JSON.stringify({ entry_date: newWeightDate, weight_kg: displayToKg(String(w), weightUnit) }),
+      });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function removeBodyWeight(d) {
+    const next = { ...bodyWeights };
+    delete next[d];
+    setBodyWeights(next);
+    try {
+      await api(`/api/body-weights/${d}`, { method: "DELETE" });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div style={{ background: "#111315", minHeight: "100vh", color: "#9AA0A6" }} className="flex items-center justify-center text-sm">
+        Loading…
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ background: "#111315", minHeight: "100vh", color: "#EDEFF0", fontFamily: "'Inter', ui-sans-serif, system-ui, sans-serif" }}>
+      <div className="max-w-5xl mx-auto px-4 py-6">
+        {loadError && (
+          <div className="mb-4 px-3 py-2 rounded-md text-sm" style={{ background: "#2A1416", border: "1px solid #FF5C5C", color: "#FF5C5C" }}>
+            {loadError}
+          </div>
+        )}
+
+        {/* Header */}
+        <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
+          <div className="flex items-center gap-2">
+            <Dumbbell size={22} color={ACCENT} />
+            <h1 className="text-xl font-bold tracking-tight" style={{ letterSpacing: "-0.02em" }}>
+              SETLOG
+            </h1>
+          </div>
+          <div className="flex rounded-md overflow-hidden border" style={{ borderColor: "#2A2E31" }}>
+            <button
+              onClick={() => setTab("log")}
+              className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
+              style={{ background: tab === "log" ? ACCENT : "transparent", color: tab === "log" ? "#111315" : "#9AA0A6" }}
+            >
+              <ClipboardList size={15} /> Daily Log
+            </button>
+            <button
+              onClick={() => setTab("library")}
+              className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
+              style={{ background: tab === "library" ? ACCENT : "transparent", color: tab === "library" ? "#111315" : "#9AA0A6" }}
+            >
+              <Dumbbell size={15} /> Drill Library
+            </button>
+            <button
+              onClick={() => setTab("progress")}
+              className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
+              style={{ background: tab === "progress" ? ACCENT : "transparent", color: tab === "progress" ? "#111315" : "#9AA0A6" }}
+            >
+              <TrendingUp size={15} /> Progress
+            </button>
+            <button
+              onClick={() => setTab("dashboard")}
+              className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
+              style={{ background: tab === "dashboard" ? ACCENT : "transparent", color: tab === "dashboard" ? "#111315" : "#9AA0A6" }}
+            >
+              <LayoutDashboard size={15} /> Dashboard
+            </button>
+          </div>
+          <div className="flex rounded-md overflow-hidden border" style={{ borderColor: "#2A2E31" }}>
+            {["kg", "lbs"].map((u) => (
+              <button
+                key={u}
+                onClick={() => handleUnitChange(u)}
+                className="px-3 py-2 text-sm font-medium transition-colors"
+                style={{ background: weightUnit === u ? STEEL : "transparent", color: weightUnit === u ? "#EDEFF0" : "#9AA0A6" }}
+              >
+                {u}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {tab === "library" && (
+          <div>
+            <div className="flex items-center gap-2 mb-4">
+              <input
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && addGroup()}
+                placeholder="New group name (e.g. Core Day)"
+                className="flex-1 px-3 py-2 rounded-md text-sm outline-none"
+                style={{ background: "#1B1E21", border: "1px solid #2A2E31", color: "#EDEFF0" }}
+              />
+              <button onClick={addGroup} className="px-3 py-2 rounded-md text-sm font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#111315" }}>
+                <Plus size={15} /> Add Group
+              </button>
+            </div>
+
+            <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
+              {groupsList.map((group) => (
+                <div key={group.id} className="rounded-lg p-4" style={{ background: "#1B1E21", border: "1px solid #2A2E31" }}>
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="font-semibold text-sm" style={{ color: ACCENT }}>
+                      {group.name}
+                    </h3>
+                    <button onClick={() => removeGroup(group.id)} style={{ color: "#6B7175" }}>
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                  <div className="space-y-1.5 mb-3">
+                    {group.drills.length === 0 && (
+                      <p className="text-xs" style={{ color: "#6B7175" }}>
+                        No drills yet.
+                      </p>
+                    )}
+                    {group.drills.map((d) => (
+                      <div key={d.id} className="flex items-center justify-between text-sm px-2 py-1.5 rounded" style={{ background: "#111315" }}>
+                        <span>{d.name}</span>
+                        <button onClick={() => removeDrillFromGroup(group, d.id)} style={{ color: "#6B7175" }}>
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={newDrillDraft[group.name] || ""}
+                      onChange={(e) => setNewDrillDraft({ ...newDrillDraft, [group.name]: e.target.value })}
+                      onKeyDown={(e) => e.key === "Enter" && addDrillToGroup(group)}
+                      placeholder="Add drill"
+                      className="flex-1 px-2 py-1.5 rounded text-xs outline-none"
+                      style={{ background: "#111315", border: "1px solid #2A2E31", color: "#EDEFF0" }}
+                    />
+                    <button onClick={() => addDrillToGroup(group)} className="px-2 py-1.5 rounded text-xs font-medium" style={{ background: "#2A2E31", color: ACCENT }}>
+                      <Plus size={13} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === "log" && (
+          <div>
+            <div className="flex flex-wrap items-center gap-2 mb-4">
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="px-3 py-2 rounded-md text-sm outline-none"
+                style={{ background: "#1B1E21", border: "1px solid #2A2E31", color: "#EDEFF0" }}
+              />
+              <div className="h-5 w-px" style={{ background: "#2A2E31" }} />
+              <span className="text-xs" style={{ color: "#6B7175" }}>
+                Load group:
+              </span>
+              {groupsList.map((g) => (
+                <button
+                  key={g.id}
+                  onClick={() => loadGroup(g.name)}
+                  className="px-3 py-1.5 rounded-full text-xs font-medium flex items-center gap-1"
+                  style={{ background: "#1B1E21", border: `1px solid ${STEEL}`, color: STEEL }}
+                >
+                  <Copy size={11} /> {g.name}
+                </button>
+              ))}
+              <button onClick={addManualRow} className="ml-auto px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#111315" }}>
+                <Plus size={13} /> Add Drill Row
+              </button>
+            </div>
+
+            <div className="rounded-lg overflow-hidden" style={{ border: "1px solid #2A2E31" }}>
+              <table className="w-full text-sm border-collapse">
+                <thead>
+                  <tr style={{ background: "#1B1E21" }}>
+                    <th rowSpan={2} className="text-left px-3 py-2 font-medium align-bottom" style={{ color: "#9AA0A6", borderRight: "1px solid #2A2E31", minWidth: "200px" }}>
+                      Drill
+                    </th>
+                    {[1, 2, 3, 4].map((n) => (
+                      <th key={n} colSpan={2} className="text-center px-2 py-2 font-medium" style={{ color: ACCENT, borderLeft: "1px solid #2A2E31" }}>
+                        Set {n}
+                      </th>
+                    ))}
+                    <th rowSpan={2} className="w-8" />
+                  </tr>
+                  <tr style={{ background: "#1B1E21" }}>
+                    {[0, 1, 2, 3].map((n) => (
+                      <React.Fragment key={n}>
+                        <th className="text-center px-2 py-1 text-xs font-normal" style={{ color: "#6B7175", borderLeft: "1px solid #2A2E31" }}>
+                          Weight ({weightUnit})
+                        </th>
+                        <th className="text-center px-2 py-1 text-xs font-normal" style={{ color: "#6B7175" }}>
+                          Reps
+                        </th>
+                      </React.Fragment>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {dayRows.length === 0 && (
+                    <tr>
+                      <td colSpan={10} className="text-center py-8 text-sm" style={{ color: "#6B7175" }}>
+                        No drills logged for this day. Load a group or add a drill row.
+                      </td>
+                    </tr>
+                  )}
+                  {dayRows.map((row, ri) => (
+                    <tr key={row.id} style={{ background: ri % 2 === 0 ? "#151718" : "#111315" }}>
+                      <td className="px-3 py-1.5" style={{ borderRight: "1px solid #2A2E31" }}>
+                        <input
+                          value={row.name}
+                          onChange={(e) => updateRowNameLocal(row.id, e.target.value)}
+                          onBlur={(e) => commitRowName(row.id, e.target.value)}
+                          placeholder="Drill name"
+                          className="w-full bg-transparent outline-none text-sm"
+                          style={{ color: "#EDEFF0" }}
+                        />
+                      </td>
+                      {row.sets.map((s, si) => (
+                        <React.Fragment key={si}>
+                          <td className="px-1.5 py-1.5" style={{ borderLeft: "1px solid #2A2E31" }}>
+                            <input
+                              value={s.weight}
+                              onChange={(e) => updateSetLocal(row.id, si, "weight", e.target.value)}
+                              onBlur={() => commitSet(row.id, si)}
+                              placeholder={weightUnit}
+                              inputMode="decimal"
+                              className="w-14 text-center bg-transparent outline-none text-sm tabular-nums"
+                              style={{ color: "#EDEFF0" }}
+                            />
+                          </td>
+                          <td className="px-1.5 py-1.5">
+                            <input
+                              value={s.reps}
+                              onChange={(e) => updateSetLocal(row.id, si, "reps", e.target.value)}
+                              onBlur={() => commitSet(row.id, si)}
+                              placeholder="#"
+                              inputMode="numeric"
+                              className="w-12 text-center bg-transparent outline-none text-sm tabular-nums"
+                              style={{ color: "#EDEFF0" }}
+                            />
+                          </td>
+                        </React.Fragment>
+                      ))}
+                      <td className="text-center">
+                        <button onClick={() => removeRow(row.id)} style={{ color: "#6B7175" }}>
+                          <X size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {tab === "progress" && (
+          <div>
+            <div className="flex flex-wrap items-end gap-3 mb-5">
+              <div>
+                <label className="block text-xs mb-1" style={{ color: "#6B7175" }}>
+                  Workout day
+                </label>
+                <select value={progGroup} onChange={(e) => setProgGroup(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#1B1E21", border: "1px solid #2A2E31", color: "#EDEFF0", minWidth: "160px" }}>
+                  <option value="">Select group</option>
+                  {groupsList.map((g) => (
+                    <option key={g.id} value={g.name}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs mb-1" style={{ color: "#6B7175" }}>
+                  Start week
+                </label>
+                <select value={progStartWeek} onChange={(e) => setProgStartWeek(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#1B1E21", border: "1px solid #2A2E31", color: "#EDEFF0", minWidth: "170px" }}>
+                  <option value="">Select week</option>
+                  {weeksList.map((w) => (
+                    <option key={w.key} value={w.key}>
+                      {w.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <ArrowRight size={16} color="#6B7175" style={{ marginBottom: "10px" }} />
+              <div>
+                <label className="block text-xs mb-1" style={{ color: "#6B7175" }}>
+                  End week
+                </label>
+                <select value={progEndWeek} onChange={(e) => setProgEndWeek(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#1B1E21", border: "1px solid #2A2E31", color: "#EDEFF0", minWidth: "170px" }}>
+                  <option value="">Select week</option>
+                  {weeksList.map((w) => (
+                    <option key={w.key} value={w.key}>
+                      {w.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {weeksList.length === 0 && (
+              <p className="text-sm" style={{ color: "#6B7175" }}>
+                No logged data yet. Fill in weight and reps on the Daily Log tab first.
+              </p>
+            )}
+            {weeksList.length > 0 && (!progGroup || !progStartWeek || !progEndWeek) && (
+              <p className="text-sm" style={{ color: "#6B7175" }}>
+                Select a workout day, start week, and end week to compare.
+              </p>
+            )}
+
+            {progGroup && startWeekObj && endWeekObj && (
+              <>
+                <div className="rounded-lg p-5 mb-5 flex items-center justify-between" style={{ background: "#1B1E21", border: "1px solid #2A2E31" }}>
+                  <div>
+                    <p className="text-xs mb-1" style={{ color: "#6B7175" }}>
+                      {progGroup} · combined score, {startWeekObj.label} → {endWeekObj.label}
+                    </p>
+                    <p className="text-xs" style={{ color: "#6B7175" }}>
+                      Score = weight × (1 + reps/30), estimated-1RM basis, best set per drill
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    {overallPct === null ? (
+                      <span className="text-sm" style={{ color: "#6B7175" }}>
+                        Not enough data
+                      </span>
+                    ) : (
+                      <span className="text-3xl font-bold tabular-nums" style={{ color: overallPct >= 0 ? ACCENT : "#FF5C5C" }}>
+                        {overallPct >= 0 ? "+" : ""}
+                        {overallPct.toFixed(1)}%
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-lg overflow-hidden" style={{ border: "1px solid #2A2E31" }}>
+                  <table className="w-full text-sm border-collapse">
+                    <thead>
+                      <tr style={{ background: "#1B1E21" }}>
+                        <th className="text-left px-3 py-2 font-medium" style={{ color: "#9AA0A6", borderRight: "1px solid #2A2E31" }}>
+                          Drill
+                        </th>
+                        <th className="text-center px-3 py-2 font-medium" style={{ color: STEEL, borderRight: "1px solid #2A2E31" }}>
+                          {startWeekObj.label} (best set)
+                        </th>
+                        <th className="text-center px-3 py-2 font-medium" style={{ color: ACCENT, borderRight: "1px solid #2A2E31" }}>
+                          {endWeekObj.label} (best set)
+                        </th>
+                        <th className="text-center px-3 py-2 font-medium" style={{ color: "#9AA0A6" }}>
+                          % Change
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {progressRows.length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="text-center py-6 text-sm" style={{ color: "#6B7175" }}>
+                            This group has no drills yet — add some in the Drill Library.
+                          </td>
+                        </tr>
+                      )}
+                      {progressRows.map((r, i) => (
+                        <tr key={r.drillName} style={{ background: i % 2 === 0 ? "#151718" : "#111315" }}>
+                          <td className="px-3 py-2" style={{ borderRight: "1px solid #2A2E31" }}>
+                            {r.drillName}
+                          </td>
+                          <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #2A2E31" }}>
+                            {r.start ? `${r.start.weight}${weightUnit} × ${r.start.reps}` : <span style={{ color: "#6B7175" }}>No data</span>}
+                          </td>
+                          <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #2A2E31" }}>
+                            {r.end ? `${r.end.weight}${weightUnit} × ${r.end.reps}` : <span style={{ color: "#6B7175" }}>No data</span>}
+                          </td>
+                          <td className="text-center px-3 py-2 font-semibold tabular-nums">
+                            {r.pct === null ? (
+                              <span style={{ color: "#6B7175" }}>—</span>
+                            ) : (
+                              <span style={{ color: r.pct >= 0 ? ACCENT : "#FF5C5C" }}>
+                                {r.pct >= 0 ? "+" : ""}
+                                {r.pct.toFixed(1)}%
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {tab === "dashboard" && (
+          <div className="space-y-6">
+            <div className="rounded-lg p-4" style={{ background: "#1B1E21", border: "1px solid #2A2E31" }}>
+              <div className="flex items-center gap-2 mb-3">
+                <Scale size={16} color={ACCENT} />
+                <h3 className="font-semibold text-sm">Body Weight</h3>
+              </div>
+
+              <div className="flex items-end gap-2 mb-4">
+                <div>
+                  <label className="block text-xs mb-1" style={{ color: "#6B7175" }}>
+                    Week start date
+                  </label>
+                  <input type="date" value={newWeightDate} onChange={(e) => setNewWeightDate(e.target.value)} className="px-2.5 py-2 rounded-md text-sm outline-none" style={{ background: "#111315", border: "1px solid #2A2E31", color: "#EDEFF0" }} />
+                </div>
+                <div>
+                  <label className="block text-xs mb-1" style={{ color: "#6B7175" }}>
+                    Weight ({weightUnit})
+                  </label>
+                  <input
+                    value={newWeightVal}
+                    onChange={(e) => setNewWeightVal(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && addBodyWeight()}
+                    inputMode="decimal"
+                    placeholder={weightUnit === "kg" ? "e.g. 78.5" : "e.g. 173"}
+                    className="w-24 px-2.5 py-2 rounded-md text-sm outline-none tabular-nums"
+                    style={{ background: "#111315", border: "1px solid #2A2E31", color: "#EDEFF0" }}
+                  />
+                </div>
+                <button onClick={addBodyWeight} className="px-3 py-2 rounded-md text-sm font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#111315" }}>
+                  <Plus size={14} /> Save
+                </button>
+              </div>
+
+              {weightDates.length === 0 ? (
+                <p className="text-xs" style={{ color: "#6B7175" }}>
+                  No weight entries yet.
+                </p>
+              ) : (
+                <div className="grid gap-4" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                  <div>
+                    <div className="flex items-center justify-between mb-2 px-1">
+                      <span className="text-xs" style={{ color: "#6B7175" }}>
+                        All entries · {weightDates[0]} → {weightDates[weightDates.length - 1]}
+                      </span>
+                      {weightPct !== null && (
+                        <span className="text-sm font-semibold tabular-nums" style={{ color: weightPct >= 0 ? "#FFC24B" : STEEL }}>
+                          {weightPct >= 0 ? "+" : ""}
+                          {weightPct.toFixed(1)}%
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-1 max-h-44 overflow-y-auto">
+                      {weightDates.slice().reverse().map((d) => (
+                        <div key={d} className="flex items-center justify-between text-sm px-2 py-1.5 rounded" style={{ background: "#111315" }}>
+                          <span style={{ color: "#9AA0A6" }}>{d}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="tabular-nums">
+                              {bodyWeights[d]} {weightUnit}
+                            </span>
+                            <button onClick={() => removeBodyWeight(d)} style={{ color: "#6B7175" }}>
+                              <X size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs mb-1" style={{ color: "#6B7175" }}>
+                      Monthly summary
+                    </label>
+                    <select value={weightMonth} onChange={(e) => setWeightMonth(e.target.value)} className="px-2.5 py-2 rounded-md text-sm outline-none mb-3" style={{ background: "#111315", border: "1px solid #2A2E31", color: "#EDEFF0", minWidth: "160px" }}>
+                      <option value="">Select month</option>
+                      {weightMonthsList.map((m) => (
+                        <option key={m} value={m}>
+                          {monthLabel(m)}
+                        </option>
+                      ))}
+                    </select>
+
+                    {!weightMonth && (
+                      <p className="text-xs" style={{ color: "#6B7175" }}>
+                        Pick a month to see start vs end weight.
+                      </p>
+                    )}
+                    {weightMonth && monthWeightDates.length === 0 && (
+                      <p className="text-xs" style={{ color: "#6B7175" }}>
+                        No entries logged in {monthLabel(weightMonth)}.
+                      </p>
+                    )}
+                    {weightMonth && monthWeightDates.length > 0 && (
+                      <div className="rounded-md p-3" style={{ background: "#111315", border: "1px solid #2A2E31" }}>
+                        <div className="flex items-center justify-between mb-2">
+                          <div>
+                            <p className="text-xs" style={{ color: "#6B7175" }}>
+                              Start ({monthWeightDates[0]})
+                            </p>
+                            <p className="text-lg font-bold tabular-nums">
+                              {monthStartWeight} {weightUnit}
+                            </p>
+                          </div>
+                          <ArrowRight size={14} color="#6B7175" />
+                          <div className="text-right">
+                            <p className="text-xs" style={{ color: "#6B7175" }}>
+                              End ({monthWeightDates[monthWeightDates.length - 1]})
+                            </p>
+                            <p className="text-lg font-bold tabular-nums">
+                              {monthEndWeight} {weightUnit}
+                            </p>
+                          </div>
+                        </div>
+                        {monthWeightPct !== null && (
+                          <div className="text-center pt-2" style={{ borderTop: "1px solid #2A2E31" }}>
+                            <span className="text-sm font-semibold tabular-nums" style={{ color: monthWeightPct >= 0 ? "#FFC24B" : STEEL }}>
+                              {monthWeightPct >= 0 ? "+" : ""}
+                              {monthWeightPct.toFixed(1)}% this month
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg p-4" style={{ background: "#1B1E21", border: "1px solid #2A2E31" }}>
+              <div className="flex items-center gap-2 mb-4">
+                <ClipboardList size={16} color={ACCENT} />
+                <h3 className="font-semibold text-sm">Monthly Stats</h3>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-3 mb-5">
+                <div>
+                  <label className="block text-xs mb-1" style={{ color: "#6B7175" }}>
+                    Month
+                  </label>
+                  <select value={dashMonth} onChange={(e) => setDashMonth(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#111315", border: "1px solid #2A2E31", color: "#EDEFF0", minWidth: "160px" }}>
+                    <option value="">Select month</option>
+                    {monthsList.map((m) => (
+                      <option key={m} value={m}>
+                        {monthLabel(m)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs mb-1" style={{ color: "#6B7175" }}>
+                    Workout day
+                  </label>
+                  <select value={dashGroup} onChange={(e) => setDashGroup(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#111315", border: "1px solid #2A2E31", color: "#EDEFF0", minWidth: "160px" }}>
+                    <option value="">Select group</option>
+                    {groupsList.map((g) => (
+                      <option key={g.id} value={g.name}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {monthsList.length === 0 && (
+                <p className="text-sm" style={{ color: "#6B7175" }}>
+                  No logged workouts yet. Add entries on the Daily Log tab first.
+                </p>
+              )}
+
+              {dashMonth && (
+                <div className="mb-5 flex items-center gap-6">
+                  <div>
+                    <p className="text-xs mb-1" style={{ color: "#6B7175" }}>
+                      Days worked out
+                    </p>
+                    <p className="text-2xl font-bold tabular-nums" style={{ color: ACCENT }}>
+                      {workoutDaysInMonth}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs mb-1" style={{ color: "#6B7175" }}>
+                      Weeks with data this month
+                    </p>
+                    <p className="text-2xl font-bold tabular-nums">{monthWeeks.length}</p>
+                  </div>
+                </div>
+              )}
+
+              {dashMonth && !dashGroup && (
+                <p className="text-sm" style={{ color: "#6B7175" }}>
+                  Select a workout day to see week-to-week progress for {monthLabel(dashMonth)}.
+                </p>
+              )}
+
+              {dashMonth && dashGroup && chartData.length > 0 && (
+                <div className="mb-5 rounded-lg p-3" style={{ background: "#111315", border: "1px solid #2A2E31" }}>
+                  <ResponsiveContainer width="100%" height={220}>
+                    <LineChart data={chartData} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                      <CartesianGrid stroke="#2A2E31" strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="week" tick={{ fill: "#9AA0A6", fontSize: 12 }} axisLine={{ stroke: "#2A2E31" }} tickLine={false} />
+                      <YAxis tick={{ fill: "#9AA0A6", fontSize: 12 }} axisLine={{ stroke: "#2A2E31" }} tickLine={false} width={40} />
+                      <Tooltip contentStyle={{ background: "#1B1E21", border: "1px solid #2A2E31", borderRadius: 6, fontSize: 13 }} labelStyle={{ color: "#9AA0A6" }} itemStyle={{ color: ACCENT }} />
+                      <Line type="monotone" dataKey="score" stroke={ACCENT} strokeWidth={2} dot={{ fill: ACCENT, r: 4 }} activeDot={{ r: 6 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+
+              {dashMonth && dashGroup && (
+                <div className="rounded-lg overflow-hidden" style={{ border: "1px solid #2A2E31" }}>
+                  <table className="w-full text-sm border-collapse">
+                    <thead>
+                      <tr style={{ background: "#111315" }}>
+                        <th className="text-left px-3 py-2 font-medium" style={{ color: "#9AA0A6", borderRight: "1px solid #2A2E31" }}>
+                          Week
+                        </th>
+                        <th className="text-center px-3 py-2 font-medium" style={{ color: "#9AA0A6", borderRight: "1px solid #2A2E31" }}>
+                          {dashGroup} combined score
+                        </th>
+                        <th className="text-center px-3 py-2 font-medium" style={{ color: "#9AA0A6" }}>
+                          Week-over-week
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {weekProgression.length === 0 && (
+                        <tr>
+                          <td colSpan={3} className="text-center py-6 text-sm" style={{ color: "#6B7175" }}>
+                            No weeks with data in this month.
+                          </td>
+                        </tr>
+                      )}
+                      {weekProgression.map((wp, i) => (
+                        <tr key={wp.week.key} style={{ background: i % 2 === 0 ? "#151718" : "#111315" }}>
+                          <td className="px-3 py-2" style={{ borderRight: "1px solid #2A2E31" }}>
+                            {wp.week.label}
+                          </td>
+                          <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #2A2E31" }}>
+                            {wp.scoreObj ? wp.scoreObj.sum.toFixed(0) : <span style={{ color: "#6B7175" }}>No data</span>}
+                          </td>
+                          <td className="text-center px-3 py-2 font-semibold tabular-nums">
+                            {wp.pct === null ? (
+                              <span style={{ color: "#6B7175" }}>—</span>
+                            ) : (
+                              <span style={{ color: wp.pct >= 0 ? ACCENT : "#FF5C5C" }}>
+                                {wp.pct >= 0 ? "+" : ""}
+                                {wp.pct.toFixed(1)}%
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
