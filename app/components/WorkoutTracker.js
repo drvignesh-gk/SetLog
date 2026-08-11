@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { Plus, X, Dumbbell, ClipboardList, Trash2, TrendingUp, ArrowRight, LayoutDashboard, Scale, ChevronUp, ChevronDown } from "lucide-react";
+import { Plus, X, Dumbbell, ClipboardList, Trash2, TrendingUp, ArrowRight, LayoutDashboard, Scale, GripVertical } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 
 const ACCENT = "#3B6EF5";
@@ -128,6 +128,8 @@ export default function WorkoutTracker() {
 
   const [newGroupName, setNewGroupName] = useState("");
   const [newDrillDraft, setNewDrillDraft] = useState({});
+  const [dragInfo, setDragInfo] = useState(null); // { groupId, index }
+  const [dragOverIndex, setDragOverIndex] = useState(null);
 
   const [progGroup, setProgGroup] = useState("");
   const [progStartWeek, setProgStartWeek] = useState("");
@@ -448,11 +450,11 @@ export default function WorkoutTracker() {
     }
   }
 
-  async function moveDrill(group, index, direction) {
-    const newIndex = index + direction;
-    if (newIndex < 0 || newIndex >= group.drills.length) return;
+  async function reorderDrills(group, fromIndex, toIndex) {
+    if (fromIndex === toIndex) return;
     const drills = [...group.drills];
-    [drills[index], drills[newIndex]] = [drills[newIndex], drills[index]];
+    const [moved] = drills.splice(fromIndex, 1);
+    drills.splice(toIndex, 0, moved);
     setGroupsList(groupsList.map((g) => (g.id === group.id ? { ...g, drills } : g)));
     try {
       await Promise.all(drills.map((d, i) => api(`/api/drills/${d.id}`, { method: "PUT", body: JSON.stringify({ position: i }) })));
@@ -599,23 +601,37 @@ export default function WorkoutTracker() {
                       </p>
                     )}
                     {group.drills.map((d, di) => (
-                      <div key={d.id} className="flex items-center justify-between text-sm px-2 py-1.5 rounded gap-1" style={{ background: "#0A0E1A" }}>
-                        <div className="flex flex-col" style={{ gap: "1px" }}>
-                          <button
-                            onClick={() => moveDrill(group, di, -1)}
-                            disabled={di === 0}
-                            style={{ color: di === 0 ? "#232B40" : "#5C6B8A", lineHeight: 0 }}
-                          >
-                            <ChevronUp size={12} />
-                          </button>
-                          <button
-                            onClick={() => moveDrill(group, di, 1)}
-                            disabled={di === group.drills.length - 1}
-                            style={{ color: di === group.drills.length - 1 ? "#232B40" : "#5C6B8A", lineHeight: 0 }}
-                          >
-                            <ChevronDown size={12} />
-                          </button>
-                        </div>
+                      <div
+                        key={d.id}
+                        draggable
+                        onDragStart={() => setDragInfo({ groupId: group.id, index: di })}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (dragInfo && dragInfo.groupId === group.id) setDragOverIndex(di);
+                        }}
+                        onDragLeave={() => setDragOverIndex((prev) => (prev === di ? null : prev))}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (dragInfo && dragInfo.groupId === group.id) {
+                            reorderDrills(group, dragInfo.index, di);
+                          }
+                          setDragInfo(null);
+                          setDragOverIndex(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragInfo(null);
+                          setDragOverIndex(null);
+                        }}
+                        className="flex items-center justify-between text-sm px-2 py-1.5 rounded gap-1"
+                        style={{
+                          background: "#0A0E1A",
+                          outline: dragOverIndex === di && dragInfo && dragInfo.groupId === group.id ? `1px dashed ${ACCENT}` : "none",
+                          opacity: dragInfo && dragInfo.groupId === group.id && dragInfo.index === di ? 0.4 : 1,
+                        }}
+                      >
+                        <span style={{ color: "#5C6B8A", cursor: "grab" }}>
+                          <GripVertical size={14} />
+                        </span>
                         <input
                           value={d.name}
                           onChange={(e) => updateDrillNameLocal(group, d.id, e.target.value)}
