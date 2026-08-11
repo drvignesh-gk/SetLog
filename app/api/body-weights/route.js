@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
+export const dynamic = "force-dynamic";
+
 // GET -> all body weight entries, sorted by date
 export async function GET() {
   const sb = supabaseAdmin();

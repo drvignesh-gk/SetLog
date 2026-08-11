@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
+export const dynamic = "force-dynamic";
+
 // PUT { weight_kg, reps } -> update one set. Either field may be omitted.
 export async function PUT(req, { params }) {
   const sb = supabaseAdmin();

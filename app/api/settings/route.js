@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
+export const dynamic = "force-dynamic";
+
 // GET -> current app settings (weight_unit)
 export async function GET() {
   const sb = supabaseAdmin();

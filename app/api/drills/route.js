@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
+export const dynamic = "force-dynamic";
+
 // POST: add a drill to a group { group_id, name }
 export async function POST(req) {
   const sb = supabaseAdmin();

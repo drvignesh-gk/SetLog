@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
+export const dynamic = "force-dynamic";
+
 // GET ?date=YYYY-MM-DD  -> entries+sets for one day (Daily Log tab)
 // GET ?all=1            -> entries+sets for every logged day (Progress/Dashboard calcs)
 export async function GET(req) {

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
+export const dynamic = "force-dynamic";
+
 // DELETE: remove a single drill from its group
 export async function DELETE(_req, { params }) {
   const sb = supabaseAdmin();

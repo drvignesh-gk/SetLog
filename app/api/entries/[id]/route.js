@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
+export const dynamic = "force-dynamic";
+
 // PUT { drill_name } -> rename a daily log row
 export async function PUT(req, { params }) {
   const sb = supabaseAdmin();
