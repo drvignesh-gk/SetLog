@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { Plus, X, Dumbbell, ClipboardList, Trash2, TrendingUp, ArrowRight, LayoutDashboard, Scale } from "lucide-react";
+import { Plus, X, Dumbbell, ClipboardList, Trash2, TrendingUp, ArrowRight, LayoutDashboard, Scale, ChevronUp, ChevronDown } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 
 const ACCENT = "#3B6EF5";
@@ -288,40 +288,54 @@ export default function WorkoutTracker() {
   }
 
   async function selectGroupForDay(groupName) {
+    const previousGroup = selectedLogGroup;
+    if (groupName === previousGroup) return;
+    const existingRows = logs[date] || [];
+    const hasData = existingRows.some((r) => r.sets.some((s) => s.weight !== "" || s.reps !== ""));
+
+    if (existingRows.length > 0) {
+      const confirmed = window.confirm(
+        hasData
+          ? "Switching the workout day will delete the drills and weight/rep data currently logged for this date. Continue?"
+          : "Switching the workout day will clear the drills currently loaded for this date. Continue?"
+      );
+      if (!confirmed) return;
+    }
+
     setSelectedLogGroup(groupName);
     if (!groupName) return;
-    // Replace whatever is currently logged for this date with just this group's drills
-    const existingRows = logs[date] || [];
-    for (const row of existingRows) {
+
+    // Delete existing rows in parallel (not one-by-one) to avoid lag
+    if (existingRows.length > 0) {
       try {
-        await api(`/api/entries/${row.id}`, { method: "DELETE" });
+        await Promise.all(existingRows.map((row) => api(`/api/entries/${row.id}`, { method: "DELETE" })));
       } catch (err) {
         setLoadError(err.message);
       }
     }
     setLogs((prev) => ({ ...prev, [date]: [] }));
 
+    // Create all drills in parallel, then commit as one ordered batch so the
+    // row order always matches the Drill Library order, regardless of which
+    // network request happens to finish first
     const names = groupDrillNames(groupName);
-    for (const name of names) {
-      try {
-        const { entry } = await api("/api/entries", {
-          method: "POST",
-          body: JSON.stringify({ entry_date: date, drill_name: name }),
-        });
-        setLogs((prev) => ({
-          ...prev,
-          [date]: [
-            ...(prev[date] || []),
-            {
-              id: entry.id,
-              name: entry.drill_name,
-              sets: entry.sets.map((s) => ({ id: s.id, weight: "", reps: "" })),
-            },
-          ],
-        }));
-      } catch (err) {
-        setLoadError(err.message);
-      }
+    try {
+      const created = await Promise.all(
+        names.map((name) =>
+          api("/api/entries", {
+            method: "POST",
+            body: JSON.stringify({ entry_date: date, drill_name: name }),
+          })
+        )
+      );
+      const newRows = created.map(({ entry }) => ({
+        id: entry.id,
+        name: entry.drill_name,
+        sets: entry.sets.map((s) => ({ id: s.id, weight: "", reps: "" })),
+      }));
+      setLogs((prev) => ({ ...prev, [date]: newRows }));
+    } catch (err) {
+      setLoadError(err.message);
     }
   }
 
@@ -429,6 +443,19 @@ export default function WorkoutTracker() {
     if (!trimmed) return;
     try {
       await api(`/api/drills/${drillId}`, { method: "PUT", body: JSON.stringify({ name: trimmed }) });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function moveDrill(group, index, direction) {
+    const newIndex = index + direction;
+    if (newIndex < 0 || newIndex >= group.drills.length) return;
+    const drills = [...group.drills];
+    [drills[index], drills[newIndex]] = [drills[newIndex], drills[index]];
+    setGroupsList(groupsList.map((g) => (g.id === group.id ? { ...g, drills } : g)));
+    try {
+      await Promise.all(drills.map((d, i) => api(`/api/drills/${d.id}`, { method: "PUT", body: JSON.stringify({ position: i }) })));
     } catch (err) {
       setLoadError(err.message);
     }
@@ -571,8 +598,24 @@ export default function WorkoutTracker() {
                         No drills yet.
                       </p>
                     )}
-                    {group.drills.map((d) => (
-                      <div key={d.id} className="flex items-center justify-between text-sm px-2 py-1.5 rounded" style={{ background: "#0A0E1A" }}>
+                    {group.drills.map((d, di) => (
+                      <div key={d.id} className="flex items-center justify-between text-sm px-2 py-1.5 rounded gap-1" style={{ background: "#0A0E1A" }}>
+                        <div className="flex flex-col" style={{ gap: "1px" }}>
+                          <button
+                            onClick={() => moveDrill(group, di, -1)}
+                            disabled={di === 0}
+                            style={{ color: di === 0 ? "#232B40" : "#5C6B8A", lineHeight: 0 }}
+                          >
+                            <ChevronUp size={12} />
+                          </button>
+                          <button
+                            onClick={() => moveDrill(group, di, 1)}
+                            disabled={di === group.drills.length - 1}
+                            style={{ color: di === group.drills.length - 1 ? "#232B40" : "#5C6B8A", lineHeight: 0 }}
+                          >
+                            <ChevronDown size={12} />
+                          </button>
+                        </div>
                         <input
                           value={d.name}
                           onChange={(e) => updateDrillNameLocal(group, d.id, e.target.value)}
