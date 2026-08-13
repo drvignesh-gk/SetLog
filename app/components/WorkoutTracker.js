@@ -7,6 +7,12 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 const ACCENT = "#3B6EF5";
 const STEEL = "#5B87C9";
 const GOLD = "#F5C518";
+const SET_TINTS = [
+  { bg: "rgba(181,212,244,0.14)", text: "#B5D4F4" },
+  { bg: "rgba(133,183,235,0.18)", text: "#85B7EB" },
+  { bg: "rgba(55,138,221,0.22)", text: "#5CA0E8" },
+  { bg: "rgba(24,95,165,0.32)", text: "#7FB4EE" },
+];
 const LB_PER_KG = 2.20462;
 
 function round1(n) {
@@ -59,6 +65,46 @@ function monthKey(dateStr) {
 function monthLabel(monthKeyStr) {
   const d = new Date(monthKeyStr + "-01T00:00:00");
   return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+}
+function shiftMonth(monthKeyStr, delta) {
+  const [y, m] = monthKeyStr.split("-").map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+// Mon-Sun calendar grid for a given "YYYY-MM", including prev/next month overflow days
+function getCalendarGrid(monthKeyStr) {
+  const [y, m] = monthKeyStr.split("-").map(Number);
+  const firstOfMonth = new Date(y, m - 1, 1);
+  const startOffset = (firstOfMonth.getDay() + 6) % 7; // Mon = 0
+  const gridStart = new Date(y, m - 1, 1 - startOffset);
+  const days = [];
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(gridStart);
+    d.setDate(gridStart.getDate() + i);
+    const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    days.push({ dateStr, dayNum: d.getDate(), inMonth: d.getMonth() === m - 1 });
+  }
+  // Trim trailing all-overflow week rows
+  while (days.length > 35 && days.slice(-7).every((d) => !d.inMonth)) {
+    days.splice(-7, 7);
+  }
+  return days;
+}
+// Best-match group label for a logged date, based on which group's drills overlap most
+// with what was actually logged. >=50% overlap with a group's drill list -> that group's
+// name; otherwise "Custom" if anything was logged; null if nothing was logged.
+function groupLabelForDate(rows, groupsList) {
+  if (!rows || rows.length === 0) return null;
+  const loggedNames = new Set(rows.map((r) => r.name.trim().toLowerCase()));
+  let best = null;
+  groupsList.forEach((g) => {
+    if (g.drills.length === 0) return;
+    const matchCount = g.drills.filter((d) => loggedNames.has(d.name.trim().toLowerCase())).length;
+    const score = matchCount / g.drills.length;
+    if (!best || score > best.score) best = { name: g.name, score };
+  });
+  if (best && best.score >= 0.5) return best.name;
+  return "Custom";
 }
 
 // Estimated 1RM (Epley) — combines weight and reps into one comparable score.
@@ -139,8 +185,11 @@ export default function WorkoutTracker() {
   const [newWeightVal, setNewWeightVal] = useState("");
   const [weightMonth, setWeightMonth] = useState("");
 
-  const [dashMonth, setDashMonth] = useState("");
+  const [dashMonth, setDashMonth] = useState(todayStr().slice(0, 7));
   const [dashGroup, setDashGroup] = useState("");
+  const [dashboardView, setDashboardView] = useState("monthly"); // "monthly" | "progress"
+  const [bodyWeightView, setBodyWeightView] = useState("monthly"); // "monthly" | "all"
+  const [calendarPopupDate, setCalendarPopupDate] = useState(null);
 
   // ---- Initial load ----
   useEffect(() => {
@@ -255,6 +304,10 @@ export default function WorkoutTracker() {
   const monthEndWeight = monthWeightDates.length ? parseFloat(bodyWeights[monthWeightDates[monthWeightDates.length - 1]]) : null;
   const monthWeightPct =
     monthStartWeight && monthEndWeight && monthStartWeight > 0 ? ((monthEndWeight - monthStartWeight) / monthStartWeight) * 100 : null;
+
+  const calendarDays = getCalendarGrid(dashMonth);
+  const calendarPopupRows = calendarPopupDate ? logs[calendarPopupDate] || [] : [];
+  const calendarPopupGroupLabel = calendarPopupDate ? groupLabelForDate(calendarPopupRows, groupsList) : null;
 
   // ---- Mutations ----
 
@@ -539,13 +592,6 @@ export default function WorkoutTracker() {
               <Dumbbell size={15} /> Drill Library
             </button>
             <button
-              onClick={() => setTab("progress")}
-              className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
-              style={{ background: tab === "progress" ? ACCENT : "transparent", color: tab === "progress" ? "#FFFFFF" : "#8B98B5" }}
-            >
-              <TrendingUp size={15} /> Progress
-            </button>
-            <button
               onClick={() => setTab("dashboard")}
               className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
               style={{ background: tab === "dashboard" ? ACCENT : "transparent", color: tab === "dashboard" ? "#FFFFFF" : "#8B98B5" }}
@@ -790,150 +836,362 @@ export default function WorkoutTracker() {
           </div>
         )}
 
-        {tab === "progress" && (
-          <div>
-            <div className="flex flex-wrap items-end gap-3 mb-5">
-              <div>
-                <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                  Workout day
-                </label>
-                <select value={progGroup} onChange={(e) => setProgGroup(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#121826", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "160px" }}>
-                  <option value="">Select group</option>
-                  {groupsList.map((g) => (
-                    <option key={g.id} value={g.name}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                  Start week
-                </label>
-                <select value={progStartWeek} onChange={(e) => setProgStartWeek(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#121826", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "170px" }}>
-                  <option value="">Select week</option>
-                  {weeksList.map((w) => (
-                    <option key={w.key} value={w.key}>
-                      {w.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <ArrowRight size={16} color="#5C6B8A" style={{ marginBottom: "10px" }} />
-              <div>
-                <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                  End week
-                </label>
-                <select value={progEndWeek} onChange={(e) => setProgEndWeek(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#121826", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "170px" }}>
-                  <option value="">Select week</option>
-                  {weeksList.map((w) => (
-                    <option key={w.key} value={w.key}>
-                      {w.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {weeksList.length === 0 && (
-              <p className="text-sm" style={{ color: "#5C6B8A" }}>
-                No logged data yet. Fill in weight and reps on the Daily Log tab first.
-              </p>
-            )}
-            {weeksList.length > 0 && (!progGroup || !progStartWeek || !progEndWeek) && (
-              <p className="text-sm" style={{ color: "#5C6B8A" }}>
-                Select a workout day, start week, and end week to compare.
-              </p>
-            )}
-
-            {progGroup && startWeekObj && endWeekObj && (
-              <>
-                <div className="rounded-lg p-5 mb-5 flex items-center justify-between" style={{ background: "#121826", border: "1px solid #232B40" }}>
-                  <div>
-                    <p className="text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                      {progGroup} · combined score, {startWeekObj.label} → {endWeekObj.label}
-                    </p>
-                    <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                      Score = weight × (1 + reps/30), estimated-1RM basis, best set per drill
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    {overallPct === null ? (
-                      <span className="text-sm" style={{ color: "#5C6B8A" }}>
-                        Not enough data
-                      </span>
-                    ) : (
-                      <span className="text-3xl font-bold tabular-nums" style={{ color: overallPct >= 0 ? GOLD : "#FF5C5C" }}>
-                        {overallPct >= 0 ? "+" : ""}
-                        {overallPct.toFixed(1)}%
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-lg overflow-hidden" style={{ border: "1px solid #232B40" }}>
-                  <table className="w-full text-sm border-collapse">
-                    <thead>
-                      <tr style={{ background: "#121826" }}>
-                        <th className="text-left px-3 py-2 font-medium" style={{ color: "#8B98B5", borderRight: "1px solid #232B40" }}>
-                          Drill
-                        </th>
-                        <th className="text-center px-3 py-2 font-medium" style={{ color: STEEL, borderRight: "1px solid #232B40" }}>
-                          {startWeekObj.label} (best set)
-                        </th>
-                        <th className="text-center px-3 py-2 font-medium" style={{ color: ACCENT, borderRight: "1px solid #232B40" }}>
-                          {endWeekObj.label} (best set)
-                        </th>
-                        <th className="text-center px-3 py-2 font-medium" style={{ color: "#8B98B5" }}>
-                          % Change
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {progressRows.length === 0 && (
-                        <tr>
-                          <td colSpan={4} className="text-center py-6 text-sm" style={{ color: "#5C6B8A" }}>
-                            This group has no drills yet — add some in the Drill Library.
-                          </td>
-                        </tr>
-                      )}
-                      {progressRows.map((r, i) => (
-                        <tr key={r.drillName} style={{ background: i % 2 === 0 ? "#0D1220" : "#0A0E1A" }}>
-                          <td className="px-3 py-2" style={{ borderRight: "1px solid #232B40" }}>
-                            {r.drillName}
-                          </td>
-                          <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #232B40" }}>
-                            {r.start ? `${r.start.weight}${weightUnit} × ${r.start.reps}` : <span style={{ color: "#5C6B8A" }}>No data</span>}
-                          </td>
-                          <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #232B40" }}>
-                            {r.end ? `${r.end.weight}${weightUnit} × ${r.end.reps}` : <span style={{ color: "#5C6B8A" }}>No data</span>}
-                          </td>
-                          <td className="text-center px-3 py-2 font-semibold tabular-nums">
-                            {r.pct === null ? (
-                              <span style={{ color: "#5C6B8A" }}>—</span>
-                            ) : (
-                              <span style={{ color: r.pct >= 0 ? GOLD : "#FF5C5C" }}>
-                                {r.pct >= 0 ? "+" : ""}
-                                {r.pct.toFixed(1)}%
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
         {tab === "dashboard" && (
           <div className="space-y-6">
+            {/* Monthly Stats / Progress card */}
             <div className="rounded-lg p-4" style={{ background: "#121826", border: "1px solid #232B40" }}>
-              <div className="flex items-center gap-2 mb-3">
-                <Scale size={16} color={ACCENT} />
-                <h3 className="font-semibold text-sm">Body Weight</h3>
+              <div className="flex rounded-md overflow-hidden border mb-4" style={{ borderColor: "#232B40", width: "fit-content" }}>
+                <button
+                  onClick={() => setDashboardView("monthly")}
+                  className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
+                  style={{ background: dashboardView === "monthly" ? ACCENT : "transparent", color: dashboardView === "monthly" ? "#FFFFFF" : "#8B98B5" }}
+                >
+                  <ClipboardList size={15} /> Monthly Stats
+                </button>
+                <button
+                  onClick={() => setDashboardView("progress")}
+                  className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
+                  style={{ background: dashboardView === "progress" ? ACCENT : "transparent", color: dashboardView === "progress" ? "#FFFFFF" : "#8B98B5" }}
+                >
+                  <TrendingUp size={15} /> Progress
+                </button>
+              </div>
+
+              {dashboardView === "monthly" && (
+                <>
+                  <div className="flex flex-wrap items-center gap-3 mb-4">
+                    <button
+                      onClick={() => setDashMonth(shiftMonth(dashMonth, -1))}
+                      className="w-7 h-7 rounded-md flex items-center justify-center text-sm"
+                      style={{ border: "1px solid #232B40", color: "#8B98B5" }}
+                    >
+                      ‹
+                    </button>
+                    <span className="text-sm font-semibold" style={{ color: "#F5F7FA" }}>
+                      {monthLabel(dashMonth)}
+                    </span>
+                    <button
+                      onClick={() => setDashMonth(shiftMonth(dashMonth, 1))}
+                      className="w-7 h-7 rounded-md flex items-center justify-center text-sm"
+                      style={{ border: "1px solid #232B40", color: "#8B98B5" }}
+                    >
+                      ›
+                    </button>
+                    <div className="ml-auto">
+                      <select
+                        value={dashGroup}
+                        onChange={(e) => setDashGroup(e.target.value)}
+                        className="px-3 py-2 rounded-md text-sm outline-none"
+                        style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "160px" }}
+                      >
+                        <option value="">Select workout day</option>
+                        {groupsList.map((g) => (
+                          <option key={g.id} value={g.name}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Calendar */}
+                  <div className="grid mb-5" style={{ gridTemplateColumns: "repeat(7, 1fr)", border: "1px solid #232B40", borderRight: "none", borderBottom: "none" }}>
+                    {["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map((d) => (
+                      <div key={d} className="text-center py-1.5" style={{ fontSize: "10px", color: "#5C6B8A", borderRight: "1px solid #232B40", borderBottom: "1px solid #232B40" }}>
+                        {d}
+                      </div>
+                    ))}
+                    {calendarDays.map((day) => {
+                      const rows = logs[day.dateStr] || [];
+                      const label = groupLabelForDate(rows, groupsList);
+                      const clickable = rows.length > 0;
+                      return (
+                        <div
+                          key={day.dateStr}
+                          onClick={clickable ? () => setCalendarPopupDate(day.dateStr) : undefined}
+                          className="p-1.5"
+                          style={{
+                            minHeight: "56px",
+                            borderRight: "1px solid #232B40",
+                            borderBottom: "1px solid #232B40",
+                            opacity: day.inMonth ? 1 : 0.3,
+                            cursor: clickable ? "pointer" : "default",
+                            background: clickable ? "transparent" : "transparent",
+                          }}
+                        >
+                          <div className="text-xs mb-1" style={{ color: "#F5F7FA" }}>
+                            {day.dayNum}
+                          </div>
+                          {label && (
+                            <div
+                              className="text-center"
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                padding: "2px 4px",
+                                borderRadius: "4px",
+                                background: label === "Custom" ? "#3A2F0C" : "#0C2A5C",
+                                color: label === "Custom" ? "#F0D98A" : "#B5D4F4",
+                              }}
+                            >
+                              {label}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mb-5 flex items-center gap-6">
+                    <div>
+                      <p className="text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                        Days worked out
+                      </p>
+                      <p className="text-2xl font-bold tabular-nums" style={{ color: "#F5F7FA" }}>
+                        {workoutDaysInMonth}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                        Weeks with data this month
+                      </p>
+                      <p className="text-2xl font-bold tabular-nums">{monthWeeks.length}</p>
+                    </div>
+                  </div>
+
+                  {!dashGroup && (
+                    <p className="text-sm" style={{ color: "#5C6B8A" }}>
+                      Select a workout day above to see week-to-week progress for {monthLabel(dashMonth)}.
+                    </p>
+                  )}
+
+                  {dashGroup && chartData.length > 0 && (
+                    <div className="mb-5 rounded-lg p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                      <ResponsiveContainer width="100%" height={220}>
+                        <LineChart data={chartData} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+                          <CartesianGrid stroke="#232B40" strokeDasharray="3 3" vertical={false} />
+                          <XAxis dataKey="week" tick={{ fill: "#8B98B5", fontSize: 12 }} axisLine={{ stroke: "#232B40" }} tickLine={false} />
+                          <YAxis tick={{ fill: "#8B98B5", fontSize: 12 }} axisLine={{ stroke: "#232B40" }} tickLine={false} width={40} />
+                          <Tooltip contentStyle={{ background: "#121826", border: "1px solid #232B40", borderRadius: 6, fontSize: 13 }} labelStyle={{ color: "#8B98B5" }} itemStyle={{ color: GOLD }} />
+                          <Line type="monotone" dataKey="score" stroke={GOLD} strokeWidth={2} dot={{ fill: GOLD, r: 4 }} activeDot={{ r: 6 }} />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+
+                  {dashGroup && (
+                    <div className="rounded-lg overflow-hidden" style={{ border: "1px solid #232B40" }}>
+                      <table className="w-full text-sm border-collapse">
+                        <thead>
+                          <tr style={{ background: "#0A0E1A" }}>
+                            <th className="text-left px-3 py-2 font-medium" style={{ color: "#8B98B5", borderRight: "1px solid #232B40" }}>
+                              Week
+                            </th>
+                            <th className="text-center px-3 py-2 font-medium" style={{ color: "#8B98B5", borderRight: "1px solid #232B40" }}>
+                              {dashGroup} combined score
+                            </th>
+                            <th className="text-center px-3 py-2 font-medium" style={{ color: "#8B98B5" }}>
+                              Week-over-week
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {weekProgression.length === 0 && (
+                            <tr>
+                              <td colSpan={3} className="text-center py-6 text-sm" style={{ color: "#5C6B8A" }}>
+                                No weeks with data in this month.
+                              </td>
+                            </tr>
+                          )}
+                          {weekProgression.map((wp, i) => (
+                            <tr key={wp.week.key} style={{ background: i % 2 === 0 ? "#0D1220" : "#0A0E1A" }}>
+                              <td className="px-3 py-2" style={{ borderRight: "1px solid #232B40" }}>
+                                {wp.week.label}
+                              </td>
+                              <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #232B40" }}>
+                                {wp.scoreObj ? wp.scoreObj.sum.toFixed(0) : <span style={{ color: "#5C6B8A" }}>No data</span>}
+                              </td>
+                              <td className="text-center px-3 py-2 font-semibold tabular-nums">
+                                {wp.pct === null ? (
+                                  <span style={{ color: "#5C6B8A" }}>—</span>
+                                ) : (
+                                  <span style={{ color: wp.pct >= 0 ? GOLD : "#FF5C5C" }}>
+                                    {wp.pct >= 0 ? "+" : ""}
+                                    {wp.pct.toFixed(1)}%
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {dashboardView === "progress" && (
+                <>
+                  <div className="flex flex-wrap items-end gap-3 mb-5">
+                    <div>
+                      <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                        Workout day
+                      </label>
+                      <select value={progGroup} onChange={(e) => setProgGroup(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "160px" }}>
+                        <option value="">Select group</option>
+                        {groupsList.map((g) => (
+                          <option key={g.id} value={g.name}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                        Start week
+                      </label>
+                      <select value={progStartWeek} onChange={(e) => setProgStartWeek(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "170px" }}>
+                        <option value="">Select week</option>
+                        {weeksList.map((w) => (
+                          <option key={w.key} value={w.key}>
+                            {w.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <ArrowRight size={16} color="#5C6B8A" style={{ marginBottom: "10px" }} />
+                    <div>
+                      <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                        End week
+                      </label>
+                      <select value={progEndWeek} onChange={(e) => setProgEndWeek(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "170px" }}>
+                        <option value="">Select week</option>
+                        {weeksList.map((w) => (
+                          <option key={w.key} value={w.key}>
+                            {w.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {weeksList.length === 0 && (
+                    <p className="text-sm" style={{ color: "#5C6B8A" }}>
+                      No logged data yet. Fill in weight and reps on the Daily Log tab first.
+                    </p>
+                  )}
+                  {weeksList.length > 0 && (!progGroup || !progStartWeek || !progEndWeek) && (
+                    <p className="text-sm" style={{ color: "#5C6B8A" }}>
+                      Select a workout day, start week, and end week to compare.
+                    </p>
+                  )}
+
+                  {progGroup && startWeekObj && endWeekObj && (
+                    <>
+                      <div className="rounded-lg p-5 mb-5 flex items-center justify-between" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                        <div>
+                          <p className="text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                            {progGroup} · combined score, {startWeekObj.label} → {endWeekObj.label}
+                          </p>
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                            Score = weight × (1 + reps/30), estimated-1RM basis, best set per drill
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          {overallPct === null ? (
+                            <span className="text-sm" style={{ color: "#5C6B8A" }}>
+                              Not enough data
+                            </span>
+                          ) : (
+                            <span className="text-3xl font-bold tabular-nums" style={{ color: overallPct >= 0 ? GOLD : "#FF5C5C" }}>
+                              {overallPct >= 0 ? "+" : ""}
+                              {overallPct.toFixed(1)}%
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg overflow-hidden" style={{ border: "1px solid #232B40" }}>
+                        <table className="w-full text-sm border-collapse">
+                          <thead>
+                            <tr style={{ background: "#0A0E1A" }}>
+                              <th className="text-left px-3 py-2 font-medium" style={{ color: "#8B98B5", borderRight: "1px solid #232B40" }}>
+                                Drill
+                              </th>
+                              <th className="text-center px-3 py-2 font-medium" style={{ color: STEEL, borderRight: "1px solid #232B40" }}>
+                                {startWeekObj.label} (best set)
+                              </th>
+                              <th className="text-center px-3 py-2 font-medium" style={{ color: ACCENT, borderRight: "1px solid #232B40" }}>
+                                {endWeekObj.label} (best set)
+                              </th>
+                              <th className="text-center px-3 py-2 font-medium" style={{ color: "#8B98B5" }}>
+                                % Change
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {progressRows.length === 0 && (
+                              <tr>
+                                <td colSpan={4} className="text-center py-6 text-sm" style={{ color: "#5C6B8A" }}>
+                                  This group has no drills yet — add some in the Drill Library.
+                                </td>
+                              </tr>
+                            )}
+                            {progressRows.map((r, i) => (
+                              <tr key={r.drillName} style={{ background: i % 2 === 0 ? "#0D1220" : "#0A0E1A" }}>
+                                <td className="px-3 py-2" style={{ borderRight: "1px solid #232B40" }}>
+                                  {r.drillName}
+                                </td>
+                                <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #232B40" }}>
+                                  {r.start ? `${r.start.weight}${weightUnit} × ${r.start.reps}` : <span style={{ color: "#5C6B8A" }}>No data</span>}
+                                </td>
+                                <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #232B40" }}>
+                                  {r.end ? `${r.end.weight}${weightUnit} × ${r.end.reps}` : <span style={{ color: "#5C6B8A" }}>No data</span>}
+                                </td>
+                                <td className="text-center px-3 py-2 font-semibold tabular-nums">
+                                  {r.pct === null ? (
+                                    <span style={{ color: "#5C6B8A" }}>—</span>
+                                  ) : (
+                                    <span style={{ color: r.pct >= 0 ? GOLD : "#FF5C5C" }}>
+                                      {r.pct >= 0 ? "+" : ""}
+                                      {r.pct.toFixed(1)}%
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Body weight card */}
+            <div className="rounded-lg p-4" style={{ background: "#121826", border: "1px solid #232B40" }}>
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <Scale size={16} color={ACCENT} />
+                  <h3 className="font-semibold text-sm">Body Weight</h3>
+                </div>
+                <div className="flex rounded-md overflow-hidden border" style={{ borderColor: "#232B40" }}>
+                  <button
+                    onClick={() => setBodyWeightView("monthly")}
+                    className="px-3 py-1.5 text-xs font-medium transition-colors"
+                    style={{ background: bodyWeightView === "monthly" ? ACCENT : "transparent", color: bodyWeightView === "monthly" ? "#FFFFFF" : "#8B98B5" }}
+                  >
+                    Monthly
+                  </button>
+                  <button
+                    onClick={() => setBodyWeightView("all")}
+                    className="px-3 py-1.5 text-xs font-medium transition-colors"
+                    style={{ background: bodyWeightView === "all" ? ACCENT : "transparent", color: bodyWeightView === "all" ? "#FFFFFF" : "#8B98B5" }}
+                  >
+                    All entries
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-end gap-2 mb-4">
@@ -966,223 +1224,161 @@ export default function WorkoutTracker() {
                 <p className="text-xs" style={{ color: "#5C6B8A" }}>
                   No weight entries yet.
                 </p>
-              ) : (
-                <div className="grid gap-4" style={{ gridTemplateColumns: "1fr 1fr" }}>
-                  <div>
-                    <div className="flex items-center justify-between mb-2 px-1">
-                      <span className="text-xs" style={{ color: "#5C6B8A" }}>
-                        All entries · {weightDates[0]} → {weightDates[weightDates.length - 1]}
+              ) : bodyWeightView === "all" ? (
+                <div>
+                  <div className="flex items-center justify-between mb-2 px-1">
+                    <span className="text-xs" style={{ color: "#5C6B8A" }}>
+                      {weightDates[0]} → {weightDates[weightDates.length - 1]}
+                    </span>
+                    {weightPct !== null && (
+                      <span className="text-sm font-semibold tabular-nums" style={{ color: weightPct >= 0 ? "#FFC24B" : STEEL }}>
+                        {weightPct >= 0 ? "+" : ""}
+                        {weightPct.toFixed(1)}%
                       </span>
-                      {weightPct !== null && (
-                        <span className="text-sm font-semibold tabular-nums" style={{ color: weightPct >= 0 ? "#FFC24B" : STEEL }}>
-                          {weightPct >= 0 ? "+" : ""}
-                          {weightPct.toFixed(1)}%
-                        </span>
-                      )}
-                    </div>
-                    <div className="space-y-1 max-h-44 overflow-y-auto">
-                      {weightDates.slice().reverse().map((d) => (
-                        <div key={d} className="flex items-center justify-between text-sm px-2 py-1.5 rounded" style={{ background: "#0A0E1A" }}>
-                          <span style={{ color: "#8B98B5" }}>{d}</span>
-                          <div className="flex items-center gap-2">
-                            <span className="tabular-nums">
-                              {bodyWeights[d]} {weightUnit}
-                            </span>
-                            <button onClick={() => removeBodyWeight(d)} style={{ color: "#5C6B8A" }}>
-                              <X size={13} />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    )}
                   </div>
-
-                  <div>
-                    <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                      Monthly summary
-                    </label>
-                    <select value={weightMonth} onChange={(e) => setWeightMonth(e.target.value)} className="px-2.5 py-2 rounded-md text-sm outline-none mb-3" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "160px" }}>
-                      <option value="">Select month</option>
-                      {weightMonthsList.map((m) => (
-                        <option key={m} value={m}>
-                          {monthLabel(m)}
-                        </option>
-                      ))}
-                    </select>
-
-                    {!weightMonth && (
-                      <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                        Pick a month to see start vs end weight.
-                      </p>
-                    )}
-                    {weightMonth && monthWeightDates.length === 0 && (
-                      <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                        No entries logged in {monthLabel(weightMonth)}.
-                      </p>
-                    )}
-                    {weightMonth && monthWeightDates.length > 0 && (
-                      <div className="rounded-md p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
-                        <div className="flex items-center justify-between mb-2">
-                          <div>
-                            <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                              Start ({monthWeightDates[0]})
-                            </p>
-                            <p className="text-lg font-bold tabular-nums">
-                              {monthStartWeight} {weightUnit}
-                            </p>
-                          </div>
-                          <ArrowRight size={14} color="#5C6B8A" />
-                          <div className="text-right">
-                            <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                              End ({monthWeightDates[monthWeightDates.length - 1]})
-                            </p>
-                            <p className="text-lg font-bold tabular-nums">
-                              {monthEndWeight} {weightUnit}
-                            </p>
-                          </div>
+                  <div className="space-y-1 max-h-64 overflow-y-auto">
+                    {weightDates.slice().reverse().map((d) => (
+                      <div key={d} className="flex items-center justify-between text-sm px-2 py-1.5 rounded" style={{ background: "#0A0E1A" }}>
+                        <span style={{ color: "#8B98B5" }}>{d}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="tabular-nums">
+                            {bodyWeights[d]} {weightUnit}
+                          </span>
+                          <button onClick={() => removeBodyWeight(d)} style={{ color: "#5C6B8A" }}>
+                            <X size={13} />
+                          </button>
                         </div>
-                        {monthWeightPct !== null && (
-                          <div className="text-center pt-2" style={{ borderTop: "1px solid #232B40" }}>
-                            <span className="text-sm font-semibold tabular-nums" style={{ color: monthWeightPct >= 0 ? "#FFC24B" : STEEL }}>
-                              {monthWeightPct >= 0 ? "+" : ""}
-                              {monthWeightPct.toFixed(1)}% this month
-                            </span>
-                          </div>
-                        )}
                       </div>
-                    )}
+                    ))}
                   </div>
                 </div>
-              )}
-            </div>
-
-            <div className="rounded-lg p-4" style={{ background: "#121826", border: "1px solid #232B40" }}>
-              <div className="flex items-center gap-2 mb-4">
-                <ClipboardList size={16} color={ACCENT} />
-                <h3 className="font-semibold text-sm">Monthly Stats</h3>
-              </div>
-
-              <div className="flex flex-wrap items-end gap-3 mb-5">
+              ) : (
                 <div>
-                  <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                    Month
-                  </label>
-                  <select value={dashMonth} onChange={(e) => setDashMonth(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "160px" }}>
+                  <select value={weightMonth} onChange={(e) => setWeightMonth(e.target.value)} className="px-2.5 py-2 rounded-md text-sm outline-none mb-3" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "160px" }}>
                     <option value="">Select month</option>
-                    {monthsList.map((m) => (
+                    {weightMonthsList.map((m) => (
                       <option key={m} value={m}>
                         {monthLabel(m)}
                       </option>
                     ))}
                   </select>
-                </div>
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                    Workout day
-                  </label>
-                  <select value={dashGroup} onChange={(e) => setDashGroup(e.target.value)} className="px-3 py-2 rounded-md text-sm outline-none" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "160px" }}>
-                    <option value="">Select group</option>
-                    {groupsList.map((g) => (
-                      <option key={g.id} value={g.name}>
-                        {g.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
 
-              {monthsList.length === 0 && (
-                <p className="text-sm" style={{ color: "#5C6B8A" }}>
-                  No logged workouts yet. Add entries on the Daily Log tab first.
-                </p>
-              )}
-
-              {dashMonth && (
-                <div className="mb-5 flex items-center gap-6">
-                  <div>
-                    <p className="text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                      Days worked out
+                  {!weightMonth && (
+                    <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                      Pick a month to see start vs end weight.
                     </p>
-                    <p className="text-2xl font-bold tabular-nums" style={{ color: "#F5F7FA" }}>
-                      {workoutDaysInMonth}
+                  )}
+                  {weightMonth && monthWeightDates.length === 0 && (
+                    <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                      No entries logged in {monthLabel(weightMonth)}.
                     </p>
-                  </div>
-                  <div>
-                    <p className="text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                      Weeks with data this month
-                    </p>
-                    <p className="text-2xl font-bold tabular-nums">{monthWeeks.length}</p>
-                  </div>
-                </div>
-              )}
-
-              {dashMonth && !dashGroup && (
-                <p className="text-sm" style={{ color: "#5C6B8A" }}>
-                  Select a workout day to see week-to-week progress for {monthLabel(dashMonth)}.
-                </p>
-              )}
-
-              {dashMonth && dashGroup && chartData.length > 0 && (
-                <div className="mb-5 rounded-lg p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
-                  <ResponsiveContainer width="100%" height={220}>
-                    <LineChart data={chartData} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
-                      <CartesianGrid stroke="#232B40" strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="week" tick={{ fill: "#8B98B5", fontSize: 12 }} axisLine={{ stroke: "#232B40" }} tickLine={false} />
-                      <YAxis tick={{ fill: "#8B98B5", fontSize: 12 }} axisLine={{ stroke: "#232B40" }} tickLine={false} width={40} />
-                      <Tooltip contentStyle={{ background: "#121826", border: "1px solid #232B40", borderRadius: 6, fontSize: 13 }} labelStyle={{ color: "#8B98B5" }} itemStyle={{ color: GOLD }} />
-                      <Line type="monotone" dataKey="score" stroke={GOLD} strokeWidth={2} dot={{ fill: GOLD, r: 4 }} activeDot={{ r: 6 }} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-
-              {dashMonth && dashGroup && (
-                <div className="rounded-lg overflow-hidden" style={{ border: "1px solid #232B40" }}>
-                  <table className="w-full text-sm border-collapse">
-                    <thead>
-                      <tr style={{ background: "#0A0E1A" }}>
-                        <th className="text-left px-3 py-2 font-medium" style={{ color: "#8B98B5", borderRight: "1px solid #232B40" }}>
-                          Week
-                        </th>
-                        <th className="text-center px-3 py-2 font-medium" style={{ color: "#8B98B5", borderRight: "1px solid #232B40" }}>
-                          {dashGroup} combined score
-                        </th>
-                        <th className="text-center px-3 py-2 font-medium" style={{ color: "#8B98B5" }}>
-                          Week-over-week
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {weekProgression.length === 0 && (
-                        <tr>
-                          <td colSpan={3} className="text-center py-6 text-sm" style={{ color: "#5C6B8A" }}>
-                            No weeks with data in this month.
-                          </td>
-                        </tr>
+                  )}
+                  {weightMonth && monthWeightDates.length > 0 && (
+                    <div className="rounded-md p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                      <div className="flex items-center justify-between mb-2">
+                        <div>
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                            Start ({monthWeightDates[0]})
+                          </p>
+                          <p className="text-lg font-bold tabular-nums">
+                            {monthStartWeight} {weightUnit}
+                          </p>
+                        </div>
+                        <ArrowRight size={14} color="#5C6B8A" />
+                        <div className="text-right">
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                            End ({monthWeightDates[monthWeightDates.length - 1]})
+                          </p>
+                          <p className="text-lg font-bold tabular-nums">
+                            {monthEndWeight} {weightUnit}
+                          </p>
+                        </div>
+                      </div>
+                      {monthWeightPct !== null && (
+                        <div className="text-center pt-2" style={{ borderTop: "1px solid #232B40" }}>
+                          <span className="text-sm font-semibold tabular-nums" style={{ color: monthWeightPct >= 0 ? "#FFC24B" : STEEL }}>
+                            {monthWeightPct >= 0 ? "+" : ""}
+                            {monthWeightPct.toFixed(1)}% this month
+                          </span>
+                        </div>
                       )}
-                      {weekProgression.map((wp, i) => (
-                        <tr key={wp.week.key} style={{ background: i % 2 === 0 ? "#0D1220" : "#0A0E1A" }}>
-                          <td className="px-3 py-2" style={{ borderRight: "1px solid #232B40" }}>
-                            {wp.week.label}
-                          </td>
-                          <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #232B40" }}>
-                            {wp.scoreObj ? wp.scoreObj.sum.toFixed(0) : <span style={{ color: "#5C6B8A" }}>No data</span>}
-                          </td>
-                          <td className="text-center px-3 py-2 font-semibold tabular-nums">
-                            {wp.pct === null ? (
-                              <span style={{ color: "#5C6B8A" }}>—</span>
-                            ) : (
-                              <span style={{ color: wp.pct >= 0 ? GOLD : "#FF5C5C" }}>
-                                {wp.pct >= 0 ? "+" : ""}
-                                {wp.pct.toFixed(1)}%
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                    </div>
+                  )}
                 </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Calendar day popup */}
+        {calendarPopupDate && (
+          <div
+            onClick={() => setCalendarPopupDate(null)}
+            style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 50, padding: "16px" }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ background: "#121826", border: `1px solid ${GOLD}`, borderRadius: "8px", padding: "18px 20px", maxWidth: "560px", width: "100%", maxHeight: "80vh", overflowY: "auto" }}
+            >
+              <div className="flex items-center justify-between mb-3">
+                <p className="text-sm font-semibold" style={{ color: GOLD }}>
+                  {calendarPopupDate}
+                  {calendarPopupGroupLabel ? ` — ${calendarPopupGroupLabel}` : ""}
+                </p>
+                <button onClick={() => setCalendarPopupDate(null)} style={{ color: "#5C6B8A" }}>
+                  <X size={16} />
+                </button>
+              </div>
+              {calendarPopupRows.length === 0 ? (
+                <p className="text-sm" style={{ color: "#5C6B8A" }}>
+                  No drills logged.
+                </p>
+              ) : (
+                <table className="w-full border-collapse" style={{ fontSize: "11px" }}>
+                  <thead>
+                    <tr>
+                      <td></td>
+                      {SET_TINTS.map((t, si) => (
+                        <td key={si} colSpan={2} className="text-center font-semibold" style={{ background: t.bg, color: t.text, padding: "4px" }}>
+                          Set {si + 1}
+                        </td>
+                      ))}
+                    </tr>
+                    <tr>
+                      <td></td>
+                      {SET_TINTS.map((t, si) => (
+                        <React.Fragment key={si}>
+                          <td className="text-center" style={{ background: t.bg, color: "#8B98B5", fontSize: "9px", padding: "1px 4px" }}>
+                            {weightUnit}
+                          </td>
+                          <td className="text-center" style={{ background: t.bg, color: "#8B98B5", fontSize: "9px", padding: "1px 4px" }}>
+                            reps
+                          </td>
+                        </React.Fragment>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {calendarPopupRows.map((row) => (
+                      <tr key={row.id}>
+                        <td className="py-1" style={{ color: "#F5F7FA" }}>
+                          {row.name || "—"}
+                        </td>
+                        {row.sets.map((s, si) => (
+                          <React.Fragment key={si}>
+                            <td className="text-center" style={{ background: SET_TINTS[si].bg, color: "#F5F7FA", padding: "5px 4px" }}>
+                              {s.weight || "—"}
+                            </td>
+                            <td className="text-center" style={{ background: SET_TINTS[si].bg, color: "#F5F7FA", padding: "5px 4px" }}>
+                              {s.reps || "—"}
+                            </td>
+                          </React.Fragment>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               )}
             </div>
           </div>
