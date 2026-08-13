@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { Plus, X, Dumbbell, ClipboardList, Trash2, TrendingUp, ArrowRight, LayoutDashboard, Scale, GripVertical, Download, Target, Moon } from "lucide-react";
+import { Plus, X, Dumbbell, ClipboardList, Trash2, TrendingUp, ArrowRight, LayoutDashboard, Scale, GripVertical, Download, Target, Moon, Lock, Edit3, CheckCircle } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 
 const ACCENT = "#3B6EF5";
@@ -191,27 +191,38 @@ export default function WorkoutTracker() {
   const [bodyWeightView, setBodyWeightView] = useState("monthly"); // "monthly" | "all"
   const [calendarPopupDate, setCalendarPopupDate] = useState(null);
   const [restDays, setRestDays] = useState([]); // array of date strings
-  const [weeklyGoal, setWeeklyGoal] = useState(null);
-  const [goalDraft, setGoalDraft] = useState("");
+  const [lockedDays, setLockedDays] = useState([]); // array of date strings
+  const [groupGoals, setGroupGoals] = useState({}); // { groupId: targetSessions }
+  const [groupGoalDrafts, setGroupGoalDrafts] = useState({}); // { groupId: draftString }
+  const [targetWeightDisplay, setTargetWeightDisplay] = useState(""); // string, in current weightUnit
 
   // ---- Initial load ----
   useEffect(() => {
     (async () => {
       try {
-        const [settingsRes, groupsRes, entriesRes, weightsRes, restDaysRes] = await Promise.all([
+        const [settingsRes, groupsRes, entriesRes, weightsRes, restDaysRes, lockedDaysRes, groupGoalsRes] = await Promise.all([
           api("/api/settings"),
           api("/api/groups"),
           api("/api/entries?all=1"),
           api("/api/body-weights"),
           api("/api/rest-days"),
+          api("/api/locked-days"),
+          api("/api/group-goals"),
         ]);
 
         const unit = settingsRes.settings.weight_unit;
         setWeightUnit(unit);
-        setWeeklyGoal(settingsRes.settings.weekly_session_goal ?? null);
-        setGoalDraft(settingsRes.settings.weekly_session_goal != null ? String(settingsRes.settings.weekly_session_goal) : "");
+        setTargetWeightDisplay(kgToDisplay(settingsRes.settings.target_weight_kg, unit));
         setGroupsList(groupsRes.groups);
         setRestDays(restDaysRes.restDays);
+        setLockedDays(lockedDaysRes.lockedDays);
+
+        const ggMap = {};
+        groupGoalsRes.groupGoals.forEach((g) => {
+          ggMap[g.group_id] = g.target_sessions;
+        });
+        setGroupGoals(ggMap);
+        setGroupGoalDrafts(Object.fromEntries(Object.entries(ggMap).map(([k, v]) => [k, String(v)])));
 
         const logsObj = {};
         entriesRes.entries.forEach((e) => {
@@ -317,15 +328,20 @@ export default function WorkoutTracker() {
   const calendarPopupGroupLabel = calendarPopupDate ? groupLabelForDate(calendarPopupRows, groupsList) : null;
   const isRestDay = (dateStr) => restDays.includes(dateStr);
   const calendarPopupIsRest = calendarPopupDate ? isRestDay(calendarPopupDate) : false;
+  const isLocked = (dateStr) => lockedDays.includes(dateStr);
 
-  // Sessions logged in the current real-world week, for the goal card
-  const currentWeekStart = getWeekKey(todayStr());
-  const currentWeekDates = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(currentWeekStart + "T00:00:00");
-    d.setDate(d.getDate() + i);
-    return d.toISOString().slice(0, 10);
-  });
-  const currentWeekSessionCount = currentWeekDates.filter((d) => (logs[d] || []).length > 0).length;
+  // Sessions logged this real-world month, per group, for the goal card
+  const currentMonthKeyForGoals = todayStr().slice(0, 7);
+  function sessionsThisMonthForGroup(groupName) {
+    return Object.keys(logs).filter((d) => {
+      const rows = logs[d] || [];
+      return monthKey(d) === currentMonthKeyForGoals && rows.length > 0 && groupLabelForDate(rows, groupsList) === groupName;
+    }).length;
+  }
+
+  const latestBodyWeight = weightDates.length ? parseFloat(bodyWeights[weightDates[weightDates.length - 1]]) : null;
+  const targetWeightNum = targetWeightDisplay !== "" ? parseFloat(targetWeightDisplay) : null;
+  const weightToTargetDiff = latestBodyWeight != null && targetWeightNum != null ? round1(latestBodyWeight - targetWeightNum) : null;
 
   // ---- Mutations ----
 
@@ -348,6 +364,7 @@ export default function WorkoutTracker() {
       });
       return next;
     });
+    setTargetWeightDisplay((prev) => convertDisplay(prev, weightUnit, newUnit));
     setWeightUnit(newUnit);
     try {
       await api("/api/settings", { method: "PUT", body: JSON.stringify({ weight_unit: newUnit }) });
@@ -356,12 +373,53 @@ export default function WorkoutTracker() {
     }
   }
 
-  async function saveGoal() {
-    const n = goalDraft === "" ? null : parseInt(goalDraft, 10);
-    if (goalDraft !== "" && (isNaN(n) || n < 0)) return;
-    setWeeklyGoal(n);
+  async function saveGroupGoal(groupId) {
+    const val = groupGoalDrafts[groupId];
+    if (val === "" || val == null) {
+      setGroupGoals((prev) => {
+        const next = { ...prev };
+        delete next[groupId];
+        return next;
+      });
+      try {
+        await api(`/api/group-goals/${groupId}`, { method: "DELETE" });
+      } catch (err) {
+        setLoadError(err.message);
+      }
+      return;
+    }
+    const n = parseInt(val, 10);
+    if (isNaN(n) || n < 0) return;
+    setGroupGoals((prev) => ({ ...prev, [groupId]: n }));
     try {
-      await api("/api/settings", { method: "PUT", body: JSON.stringify({ weekly_session_goal: n }) });
+      await api("/api/group-goals", { method: "POST", body: JSON.stringify({ group_id: groupId, target_sessions: n }) });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function saveTargetWeight() {
+    const kg = targetWeightDisplay === "" ? null : displayToKg(targetWeightDisplay, weightUnit);
+    try {
+      await api("/api/settings", { method: "PUT", body: JSON.stringify({ target_weight_kg: kg }) });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function lockDay() {
+    setLockedDays((prev) => [...prev, date]);
+    try {
+      await api("/api/locked-days", { method: "POST", body: JSON.stringify({ entry_date: date }) });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function unlockDay() {
+    setLockedDays((prev) => prev.filter((d) => d !== date));
+    try {
+      await api(`/api/locked-days/${date}`, { method: "DELETE" });
     } catch (err) {
       setLoadError(err.message);
     }
@@ -853,8 +911,9 @@ export default function WorkoutTracker() {
               <select
                 value={selectedLogGroup}
                 onChange={(e) => selectGroupForDay(e.target.value)}
+                disabled={isLocked(date)}
                 className="px-3 py-2 rounded-md text-sm outline-none"
-                style={{ background: "#121826", border: `1px solid ${STEEL}`, color: "#F5F7FA", minWidth: "160px" }}
+                style={{ background: "#121826", border: `1px solid ${STEEL}`, color: "#F5F7FA", minWidth: "160px", opacity: isLocked(date) ? 0.5 : 1 }}
               >
                 <option value="">Select group…</option>
                 {groupsList.map((g) => (
@@ -863,27 +922,44 @@ export default function WorkoutTracker() {
                   </option>
                 ))}
               </select>
-              {selectedLogGroup && (
+              {selectedLogGroup && !isLocked(date) && (
                 <span className="text-xs" style={{ color: "#5C6B8A" }}>
                   (loading a different group replaces this day's drills)
                 </span>
               )}
-              <button
-                onClick={toggleRestDay}
-                className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1 ml-auto"
-                style={{
-                  background: isRestDay(date) ? "#3A2F0C" : "transparent",
-                  border: `1px solid ${isRestDay(date) ? "#F0D98A" : "#232B40"}`,
-                  color: isRestDay(date) ? "#F0D98A" : "#8B98B5",
-                }}
-              >
-                <Moon size={13} /> {isRestDay(date) ? "Rest Day" : "Mark as Rest Day"}
-              </button>
-              {!isRestDay(date) && (
+              {isLocked(date) && (
+                <span className="text-xs font-medium flex items-center gap-1" style={{ color: GOLD }}>
+                  <Lock size={12} /> Locked
+                </span>
+              )}
+              {!isLocked(date) && (
+                <button
+                  onClick={toggleRestDay}
+                  className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1 ml-auto"
+                  style={{
+                    background: isRestDay(date) ? "#3A2F0C" : "transparent",
+                    border: `1px solid ${isRestDay(date) ? "#F0D98A" : "#232B40"}`,
+                    color: isRestDay(date) ? "#F0D98A" : "#8B98B5",
+                  }}
+                >
+                  <Moon size={13} /> {isRestDay(date) ? "Rest Day" : "Mark as Rest Day"}
+                </button>
+              )}
+              {!isRestDay(date) && !isLocked(date) && (
                 <button onClick={addManualRow} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#FFFFFF" }}>
                   <Plus size={13} /> Add Drill Row
                 </button>
               )}
+              {!isRestDay(date) &&
+                (isLocked(date) ? (
+                  <button onClick={unlockDay} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ border: `1px solid ${GOLD}`, color: GOLD }}>
+                    <Edit3 size={13} /> Edit
+                  </button>
+                ) : (
+                  <button onClick={lockDay} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ background: GOLD, color: "#0A0E1A" }}>
+                    <CheckCircle size={13} /> Workout Completed
+                  </button>
+                ))}
             </div>
 
             {isRestDay(date) ? (
@@ -897,7 +973,7 @@ export default function WorkoutTracker() {
                 </p>
               </div>
             ) : (
-            <div className="rounded-lg overflow-hidden" style={{ border: "1px solid #232B40" }}>
+            <div className="rounded-lg overflow-hidden" style={{ border: isLocked(date) ? `1px solid ${GOLD}` : "1px solid #232B40" }}>
               <table className="w-full text-sm border-collapse">
                 <thead>
                   <tr style={{ background: "#121826" }}>
@@ -940,6 +1016,7 @@ export default function WorkoutTracker() {
                           onChange={(e) => updateRowNameLocal(row.id, e.target.value)}
                           onBlur={(e) => commitRowName(row.id, e.target.value)}
                           placeholder="Drill name"
+                          disabled={isLocked(date)}
                           className="w-full bg-transparent outline-none text-sm"
                           style={{ color: "#F5F7FA" }}
                         />
@@ -953,6 +1030,7 @@ export default function WorkoutTracker() {
                               onBlur={() => commitSet(row.id, si)}
                               placeholder={weightUnit}
                               inputMode="decimal"
+                              disabled={isLocked(date)}
                               className="w-14 text-center bg-transparent outline-none text-sm tabular-nums"
                               style={{ color: "#F5F7FA" }}
                             />
@@ -964,6 +1042,7 @@ export default function WorkoutTracker() {
                               onBlur={() => commitSet(row.id, si)}
                               placeholder="#"
                               inputMode="numeric"
+                              disabled={isLocked(date)}
                               className="w-12 text-center bg-transparent outline-none text-sm tabular-nums"
                               style={{ color: "#F5F7FA" }}
                             />
@@ -971,9 +1050,11 @@ export default function WorkoutTracker() {
                         </React.Fragment>
                       ))}
                       <td className="text-center">
-                        <button onClick={() => removeRow(row.id)} style={{ color: "#5C6B8A" }}>
-                          <X size={14} />
-                        </button>
+                        {!isLocked(date) && (
+                          <button onClick={() => removeRow(row.id)} style={{ color: "#5C6B8A" }}>
+                            <X size={14} />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -986,58 +1067,238 @@ export default function WorkoutTracker() {
 
         {tab === "dashboard" && (
           <div className="space-y-6">
-            {/* Goal card */}
+            {/* Monthly Goal card */}
             <div className="rounded-lg p-4" style={{ background: "#121826", border: "1px solid #232B40" }}>
-              <div className="flex items-center gap-2 mb-3">
+              <div className="flex items-center gap-2 mb-4">
                 <Target size={16} color={ACCENT} />
-                <h3 className="font-semibold text-sm">Weekly Goal</h3>
-              </div>
-              <div className="flex flex-wrap items-end gap-3 mb-4">
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                    Sessions per week
-                  </label>
-                  <input
-                    value={goalDraft}
-                    onChange={(e) => setGoalDraft(e.target.value)}
-                    onBlur={saveGoal}
-                    onKeyDown={(e) => e.key === "Enter" && saveGoal()}
-                    inputMode="numeric"
-                    placeholder="e.g. 4"
-                    className="w-20 px-2.5 py-2 rounded-md text-sm outline-none tabular-nums"
-                    style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA" }}
-                  />
-                </div>
-                <button onClick={saveGoal} className="px-3 py-2 rounded-md text-sm font-medium" style={{ background: ACCENT, color: "#FFFFFF" }}>
-                  Save
-                </button>
+                <h3 className="font-semibold text-sm">Monthly Goal</h3>
               </div>
 
-              {weeklyGoal ? (
-                <div className="rounded-md p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs" style={{ color: "#5C6B8A" }}>
-                      This week
-                    </span>
-                    <span className="text-sm font-semibold tabular-nums" style={{ color: currentWeekSessionCount >= weeklyGoal ? GOLD : "#F5F7FA" }}>
-                      {currentWeekSessionCount} / {weeklyGoal} sessions
-                    </span>
-                  </div>
-                  <div className="rounded-full overflow-hidden" style={{ background: "#232B40", height: "6px" }}>
-                    <div
-                      style={{
-                        width: `${Math.min(100, (currentWeekSessionCount / weeklyGoal) * 100)}%`,
-                        background: currentWeekSessionCount >= weeklyGoal ? GOLD : ACCENT,
-                        height: "100%",
-                      }}
-                    />
+              {/* Per-group session goals */}
+              <p className="text-xs font-semibold mb-2" style={{ color: "#8B98B5" }}>
+                Workout sessions ({monthLabel(currentMonthKeyForGoals)})
+              </p>
+              {groupsList.length === 0 ? (
+                <p className="text-xs mb-4" style={{ color: "#5C6B8A" }}>
+                  Add a group in the Drill Library to set a session goal for it.
+                </p>
+              ) : (
+                <div className="space-y-3 mb-5">
+                  {groupsList.map((g) => {
+                    const target = groupGoals[g.id];
+                    const done = sessionsThisMonthForGroup(g.name);
+                    return (
+                      <div key={g.id} className="rounded-md p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                        <div className="flex items-center justify-between gap-3 mb-2">
+                          <span className="text-sm" style={{ color: "#F5F7FA" }}>
+                            {g.name}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <input
+                              value={groupGoalDrafts[g.id] ?? ""}
+                              onChange={(e) => setGroupGoalDrafts((prev) => ({ ...prev, [g.id]: e.target.value }))}
+                              onBlur={() => saveGroupGoal(g.id)}
+                              onKeyDown={(e) => e.key === "Enter" && saveGroupGoal(g.id)}
+                              inputMode="numeric"
+                              placeholder="e.g. 8"
+                              className="w-16 px-2 py-1 rounded text-xs outline-none tabular-nums text-center"
+                              style={{ background: "#121826", border: "1px solid #232B40", color: "#F5F7FA" }}
+                            />
+                            <span className="text-xs" style={{ color: "#5C6B8A" }}>
+                              / month
+                            </span>
+                          </div>
+                        </div>
+                        {target ? (
+                          <>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-xs" style={{ color: "#5C6B8A" }}>
+                                This month
+                              </span>
+                              <span className="text-xs font-semibold tabular-nums" style={{ color: done >= target ? GOLD : "#F5F7FA" }}>
+                                {done} / {target} sessions
+                              </span>
+                            </div>
+                            <div className="rounded-full overflow-hidden" style={{ background: "#232B40", height: "6px" }}>
+                              <div style={{ width: `${Math.min(100, (done / target) * 100)}%`, background: done >= target ? GOLD : ACCENT, height: "100%" }} />
+                            </div>
+                          </>
+                        ) : (
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                            Set a monthly target to track this group.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Body weight subsection */}
+              <div style={{ borderTop: "1px solid #232B40", paddingTop: "16px" }}>
+                <div className="flex items-center justify-between mb-3">
+                  <p className="text-xs font-semibold flex items-center gap-1.5" style={{ color: "#8B98B5" }}>
+                    <Scale size={13} /> Body Weight
+                  </p>
+                  <div className="flex rounded-md overflow-hidden border" style={{ borderColor: "#232B40" }}>
+                    <button
+                      onClick={() => setBodyWeightView("monthly")}
+                      className="px-3 py-1.5 text-xs font-medium transition-colors"
+                      style={{ background: bodyWeightView === "monthly" ? ACCENT : "transparent", color: bodyWeightView === "monthly" ? "#FFFFFF" : "#8B98B5" }}
+                    >
+                      Monthly
+                    </button>
+                    <button
+                      onClick={() => setBodyWeightView("all")}
+                      className="px-3 py-1.5 text-xs font-medium transition-colors"
+                      style={{ background: bodyWeightView === "all" ? ACCENT : "transparent", color: bodyWeightView === "all" ? "#FFFFFF" : "#8B98B5" }}
+                    >
+                      All entries
+                    </button>
                   </div>
                 </div>
-              ) : (
-                <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                  Set a weekly session target to track adherence here.
-                </p>
-              )}
+
+                <div className="flex flex-wrap items-end gap-2 mb-3">
+                  <div>
+                    <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                      Target weight ({weightUnit})
+                    </label>
+                    <input
+                      value={targetWeightDisplay}
+                      onChange={(e) => setTargetWeightDisplay(e.target.value)}
+                      onBlur={saveTargetWeight}
+                      onKeyDown={(e) => e.key === "Enter" && saveTargetWeight()}
+                      inputMode="decimal"
+                      placeholder="e.g. 75"
+                      className="w-24 px-2.5 py-2 rounded-md text-sm outline-none tabular-nums"
+                      style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA" }}
+                    />
+                  </div>
+                  {targetWeightNum != null && latestBodyWeight != null && (
+                    <span className="text-xs pb-2" style={{ color: "#8B98B5" }}>
+                      {weightToTargetDiff === 0
+                        ? "At target"
+                        : weightToTargetDiff > 0
+                        ? `${weightToTargetDiff} ${weightUnit} above target`
+                        : `${Math.abs(weightToTargetDiff)} ${weightUnit} below target`}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-end gap-2 mb-4">
+                  <div>
+                    <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                      Week start date
+                    </label>
+                    <input type="date" value={newWeightDate} onChange={(e) => setNewWeightDate(e.target.value)} className="px-2.5 py-2 rounded-md text-sm outline-none" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA" }} />
+                  </div>
+                  <div>
+                    <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                      Weight ({weightUnit})
+                    </label>
+                    <input
+                      value={newWeightVal}
+                      onChange={(e) => setNewWeightVal(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && addBodyWeight()}
+                      inputMode="decimal"
+                      placeholder={weightUnit === "kg" ? "e.g. 78.5" : "e.g. 173"}
+                      className="w-24 px-2.5 py-2 rounded-md text-sm outline-none tabular-nums"
+                      style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA" }}
+                    />
+                  </div>
+                  <button onClick={addBodyWeight} className="px-3 py-2 rounded-md text-sm font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#FFFFFF" }}>
+                    <Plus size={14} /> Save
+                  </button>
+                </div>
+
+                {weightDates.length === 0 ? (
+                  <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                    No weight entries yet.
+                  </p>
+                ) : bodyWeightView === "all" ? (
+                  <div>
+                    <div className="flex items-center justify-between mb-2 px-1">
+                      <span className="text-xs" style={{ color: "#5C6B8A" }}>
+                        {weightDates[0]} → {weightDates[weightDates.length - 1]}
+                      </span>
+                      {weightPct !== null && (
+                        <span className="text-sm font-semibold tabular-nums" style={{ color: weightPct >= 0 ? "#FFC24B" : STEEL }}>
+                          {weightPct >= 0 ? "+" : ""}
+                          {weightPct.toFixed(1)}%
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-1 max-h-64 overflow-y-auto">
+                      {weightDates.slice().reverse().map((d) => (
+                        <div key={d} className="flex items-center justify-between text-sm px-2 py-1.5 rounded" style={{ background: "#0A0E1A" }}>
+                          <span style={{ color: "#8B98B5" }}>{d}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="tabular-nums">
+                              {bodyWeights[d]} {weightUnit}
+                            </span>
+                            <button onClick={() => removeBodyWeight(d)} style={{ color: "#5C6B8A" }}>
+                              <X size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <select value={weightMonth} onChange={(e) => setWeightMonth(e.target.value)} className="px-2.5 py-2 rounded-md text-sm outline-none mb-3" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "160px" }}>
+                      <option value="">Select month</option>
+                      {weightMonthsList.map((m) => (
+                        <option key={m} value={m}>
+                          {monthLabel(m)}
+                        </option>
+                      ))}
+                    </select>
+
+                    {!weightMonth && (
+                      <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                        Pick a month to see start vs end weight.
+                      </p>
+                    )}
+                    {weightMonth && monthWeightDates.length === 0 && (
+                      <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                        No entries logged in {monthLabel(weightMonth)}.
+                      </p>
+                    )}
+                    {weightMonth && monthWeightDates.length > 0 && (
+                      <div className="rounded-md p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                        <div className="flex items-center justify-between mb-2">
+                          <div>
+                            <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                              Start ({monthWeightDates[0]})
+                            </p>
+                            <p className="text-lg font-bold tabular-nums">
+                              {monthStartWeight} {weightUnit}
+                            </p>
+                          </div>
+                          <ArrowRight size={14} color="#5C6B8A" />
+                          <div className="text-right">
+                            <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                              End ({monthWeightDates[monthWeightDates.length - 1]})
+                            </p>
+                            <p className="text-lg font-bold tabular-nums">
+                              {monthEndWeight} {weightUnit}
+                            </p>
+                          </div>
+                        </div>
+                        {monthWeightPct !== null && (
+                          <div className="text-center pt-2" style={{ borderTop: "1px solid #232B40" }}>
+                            <span className="text-sm font-semibold tabular-nums" style={{ color: monthWeightPct >= 0 ? "#FFC24B" : STEEL }}>
+                              {monthWeightPct >= 0 ? "+" : ""}
+                              {monthWeightPct.toFixed(1)}% this month
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Monthly Stats / Progress card */}
@@ -1368,146 +1629,6 @@ export default function WorkoutTracker() {
                     </>
                   )}
                 </>
-              )}
-            </div>
-
-            {/* Body weight card */}
-            <div className="rounded-lg p-4" style={{ background: "#121826", border: "1px solid #232B40" }}>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <Scale size={16} color={ACCENT} />
-                  <h3 className="font-semibold text-sm">Body Weight</h3>
-                </div>
-                <div className="flex rounded-md overflow-hidden border" style={{ borderColor: "#232B40" }}>
-                  <button
-                    onClick={() => setBodyWeightView("monthly")}
-                    className="px-3 py-1.5 text-xs font-medium transition-colors"
-                    style={{ background: bodyWeightView === "monthly" ? ACCENT : "transparent", color: bodyWeightView === "monthly" ? "#FFFFFF" : "#8B98B5" }}
-                  >
-                    Monthly
-                  </button>
-                  <button
-                    onClick={() => setBodyWeightView("all")}
-                    className="px-3 py-1.5 text-xs font-medium transition-colors"
-                    style={{ background: bodyWeightView === "all" ? ACCENT : "transparent", color: bodyWeightView === "all" ? "#FFFFFF" : "#8B98B5" }}
-                  >
-                    All entries
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-end gap-2 mb-4">
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                    Week start date
-                  </label>
-                  <input type="date" value={newWeightDate} onChange={(e) => setNewWeightDate(e.target.value)} className="px-2.5 py-2 rounded-md text-sm outline-none" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA" }} />
-                </div>
-                <div>
-                  <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                    Weight ({weightUnit})
-                  </label>
-                  <input
-                    value={newWeightVal}
-                    onChange={(e) => setNewWeightVal(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && addBodyWeight()}
-                    inputMode="decimal"
-                    placeholder={weightUnit === "kg" ? "e.g. 78.5" : "e.g. 173"}
-                    className="w-24 px-2.5 py-2 rounded-md text-sm outline-none tabular-nums"
-                    style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA" }}
-                  />
-                </div>
-                <button onClick={addBodyWeight} className="px-3 py-2 rounded-md text-sm font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#FFFFFF" }}>
-                  <Plus size={14} /> Save
-                </button>
-              </div>
-
-              {weightDates.length === 0 ? (
-                <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                  No weight entries yet.
-                </p>
-              ) : bodyWeightView === "all" ? (
-                <div>
-                  <div className="flex items-center justify-between mb-2 px-1">
-                    <span className="text-xs" style={{ color: "#5C6B8A" }}>
-                      {weightDates[0]} → {weightDates[weightDates.length - 1]}
-                    </span>
-                    {weightPct !== null && (
-                      <span className="text-sm font-semibold tabular-nums" style={{ color: weightPct >= 0 ? "#FFC24B" : STEEL }}>
-                        {weightPct >= 0 ? "+" : ""}
-                        {weightPct.toFixed(1)}%
-                      </span>
-                    )}
-                  </div>
-                  <div className="space-y-1 max-h-64 overflow-y-auto">
-                    {weightDates.slice().reverse().map((d) => (
-                      <div key={d} className="flex items-center justify-between text-sm px-2 py-1.5 rounded" style={{ background: "#0A0E1A" }}>
-                        <span style={{ color: "#8B98B5" }}>{d}</span>
-                        <div className="flex items-center gap-2">
-                          <span className="tabular-nums">
-                            {bodyWeights[d]} {weightUnit}
-                          </span>
-                          <button onClick={() => removeBodyWeight(d)} style={{ color: "#5C6B8A" }}>
-                            <X size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <select value={weightMonth} onChange={(e) => setWeightMonth(e.target.value)} className="px-2.5 py-2 rounded-md text-sm outline-none mb-3" style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", minWidth: "160px" }}>
-                    <option value="">Select month</option>
-                    {weightMonthsList.map((m) => (
-                      <option key={m} value={m}>
-                        {monthLabel(m)}
-                      </option>
-                    ))}
-                  </select>
-
-                  {!weightMonth && (
-                    <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                      Pick a month to see start vs end weight.
-                    </p>
-                  )}
-                  {weightMonth && monthWeightDates.length === 0 && (
-                    <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                      No entries logged in {monthLabel(weightMonth)}.
-                    </p>
-                  )}
-                  {weightMonth && monthWeightDates.length > 0 && (
-                    <div className="rounded-md p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
-                      <div className="flex items-center justify-between mb-2">
-                        <div>
-                          <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                            Start ({monthWeightDates[0]})
-                          </p>
-                          <p className="text-lg font-bold tabular-nums">
-                            {monthStartWeight} {weightUnit}
-                          </p>
-                        </div>
-                        <ArrowRight size={14} color="#5C6B8A" />
-                        <div className="text-right">
-                          <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                            End ({monthWeightDates[monthWeightDates.length - 1]})
-                          </p>
-                          <p className="text-lg font-bold tabular-nums">
-                            {monthEndWeight} {weightUnit}
-                          </p>
-                        </div>
-                      </div>
-                      {monthWeightPct !== null && (
-                        <div className="text-center pt-2" style={{ borderTop: "1px solid #232B40" }}>
-                          <span className="text-sm font-semibold tabular-nums" style={{ color: monthWeightPct >= 0 ? "#FFC24B" : STEEL }}>
-                            {monthWeightPct >= 0 ? "+" : ""}
-                            {monthWeightPct.toFixed(1)}% this month
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
               )}
             </div>
           </div>

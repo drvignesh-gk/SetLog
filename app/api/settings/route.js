@@ -3,15 +3,15 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
 export const dynamic = "force-dynamic";
 
-// GET -> current app settings (weight_unit, weekly_session_goal)
+// GET -> current app settings (weight_unit, target_weight_kg)
 export async function GET() {
   const sb = supabaseAdmin();
-  const { data, error } = await sb.from("app_settings").select("weight_unit, weekly_session_goal").eq("id", 1).single();
+  const { data, error } = await sb.from("app_settings").select("weight_unit, target_weight_kg").eq("id", 1).single();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ settings: data });
 }
 
-// PUT { weight_unit?, weekly_session_goal? } -> update global preferences
+// PUT { weight_unit?, target_weight_kg? } -> update global preferences
 export async function PUT(req) {
   const sb = supabaseAdmin();
   const body = await req.json();
@@ -22,8 +22,8 @@ export async function PUT(req) {
     }
     patch.weight_unit = body.weight_unit;
   }
-  if ("weekly_session_goal" in body) {
-    patch.weekly_session_goal = body.weekly_session_goal === "" ? null : body.weekly_session_goal;
+  if ("target_weight_kg" in body) {
+    patch.target_weight_kg = body.target_weight_kg === "" ? null : body.target_weight_kg;
   }
   if (Object.keys(patch).length === 0) {
     return NextResponse.json({ error: "nothing to update" }, { status: 400 });

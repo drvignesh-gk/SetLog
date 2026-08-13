@@ -53,16 +53,29 @@ create table if not exists rest_days (
   entry_date date primary key
 );
 
+-- A date here means that day's log has been marked complete/locked.
+create table if not exists locked_days (
+  entry_date date primary key
+);
+
+-- Monthly session target per workout-day group (e.g. Push Day -> 8 sessions/month)
+create table if not exists group_goals (
+  group_id uuid primary key references groups(id) on delete cascade,
+  target_sessions int not null
+);
+
 -- Single-row settings table (app is single-user for now)
 create table if not exists app_settings (
   id int primary key default 1,
   weight_unit text not null default 'kg' check (weight_unit in ('kg', 'lbs')),
   weekly_session_goal int,
+  target_weight_kg numeric,
   constraint single_row check (id = 1)
 );
 insert into app_settings (id, weight_unit) values (1, 'kg') on conflict (id) do nothing;
--- Safe to re-run on an existing install: adds the goal column if it isn't there yet
+-- Safe to re-run on an existing install: adds new columns if they aren't there yet
 alter table app_settings add column if not exists weekly_session_goal int;
+alter table app_settings add column if not exists target_weight_kg numeric;
 
 -- Row Level Security: enabled with NO policies.
 -- This blocks all access via the public anon key from the browser.
@@ -74,6 +87,8 @@ alter table daily_entries enable row level security;
 alter table sets enable row level security;
 alter table body_weights enable row level security;
 alter table rest_days enable row level security;
+alter table locked_days enable row level security;
+alter table group_goals enable row level security;
 alter table app_settings enable row level security;
 
 -- Seed default groups + drills (safe to skip/edit before running)
