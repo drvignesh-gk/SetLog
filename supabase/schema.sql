@@ -47,13 +47,22 @@ create table if not exists body_weights (
   weight_kg numeric not null
 );
 
+-- Explicit rest-day markers. A date here means "intentionally not working out",
+-- distinct from a date with no rows (which just means nothing was logged).
+create table if not exists rest_days (
+  entry_date date primary key
+);
+
 -- Single-row settings table (app is single-user for now)
 create table if not exists app_settings (
   id int primary key default 1,
   weight_unit text not null default 'kg' check (weight_unit in ('kg', 'lbs')),
+  weekly_session_goal int,
   constraint single_row check (id = 1)
 );
 insert into app_settings (id, weight_unit) values (1, 'kg') on conflict (id) do nothing;
+-- Safe to re-run on an existing install: adds the goal column if it isn't there yet
+alter table app_settings add column if not exists weekly_session_goal int;
 
 -- Row Level Security: enabled with NO policies.
 -- This blocks all access via the public anon key from the browser.
@@ -64,6 +73,7 @@ alter table drills enable row level security;
 alter table daily_entries enable row level security;
 alter table sets enable row level security;
 alter table body_weights enable row level security;
+alter table rest_days enable row level security;
 alter table app_settings enable row level security;
 
 -- Seed default groups + drills (safe to skip/edit before running)

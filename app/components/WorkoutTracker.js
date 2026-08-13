@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { Plus, X, Dumbbell, ClipboardList, Trash2, TrendingUp, ArrowRight, LayoutDashboard, Scale, GripVertical } from "lucide-react";
+import { Plus, X, Dumbbell, ClipboardList, Trash2, TrendingUp, ArrowRight, LayoutDashboard, Scale, GripVertical, Download, Target, Moon } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 
 const ACCENT = "#3B6EF5";
@@ -190,21 +190,28 @@ export default function WorkoutTracker() {
   const [dashboardView, setDashboardView] = useState("monthly"); // "monthly" | "progress"
   const [bodyWeightView, setBodyWeightView] = useState("monthly"); // "monthly" | "all"
   const [calendarPopupDate, setCalendarPopupDate] = useState(null);
+  const [restDays, setRestDays] = useState([]); // array of date strings
+  const [weeklyGoal, setWeeklyGoal] = useState(null);
+  const [goalDraft, setGoalDraft] = useState("");
 
   // ---- Initial load ----
   useEffect(() => {
     (async () => {
       try {
-        const [settingsRes, groupsRes, entriesRes, weightsRes] = await Promise.all([
+        const [settingsRes, groupsRes, entriesRes, weightsRes, restDaysRes] = await Promise.all([
           api("/api/settings"),
           api("/api/groups"),
           api("/api/entries?all=1"),
           api("/api/body-weights"),
+          api("/api/rest-days"),
         ]);
 
         const unit = settingsRes.settings.weight_unit;
         setWeightUnit(unit);
+        setWeeklyGoal(settingsRes.settings.weekly_session_goal ?? null);
+        setGoalDraft(settingsRes.settings.weekly_session_goal != null ? String(settingsRes.settings.weekly_session_goal) : "");
         setGroupsList(groupsRes.groups);
+        setRestDays(restDaysRes.restDays);
 
         const logsObj = {};
         entriesRes.entries.forEach((e) => {
@@ -308,6 +315,17 @@ export default function WorkoutTracker() {
   const calendarDays = getCalendarGrid(dashMonth);
   const calendarPopupRows = calendarPopupDate ? logs[calendarPopupDate] || [] : [];
   const calendarPopupGroupLabel = calendarPopupDate ? groupLabelForDate(calendarPopupRows, groupsList) : null;
+  const isRestDay = (dateStr) => restDays.includes(dateStr);
+  const calendarPopupIsRest = calendarPopupDate ? isRestDay(calendarPopupDate) : false;
+
+  // Sessions logged in the current real-world week, for the goal card
+  const currentWeekStart = getWeekKey(todayStr());
+  const currentWeekDates = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(currentWeekStart + "T00:00:00");
+    d.setDate(d.getDate() + i);
+    return d.toISOString().slice(0, 10);
+  });
+  const currentWeekSessionCount = currentWeekDates.filter((d) => (logs[d] || []).length > 0).length;
 
   // ---- Mutations ----
 
@@ -338,8 +356,103 @@ export default function WorkoutTracker() {
     }
   }
 
+  async function saveGoal() {
+    const n = goalDraft === "" ? null : parseInt(goalDraft, 10);
+    if (goalDraft !== "" && (isNaN(n) || n < 0)) return;
+    setWeeklyGoal(n);
+    try {
+      await api("/api/settings", { method: "PUT", body: JSON.stringify({ weekly_session_goal: n }) });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  function downloadCSV(filename, rows) {
+    const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function exportWorkoutsCSV() {
+    const rows = [["Date", "Workout Day", "Drill", "Set", `Weight (${weightUnit})`, "Reps"]];
+    Object.keys(logs)
+      .sort()
+      .forEach((d) => {
+        const dayRowsForDate = logs[d] || [];
+        if (dayRowsForDate.length === 0) return;
+        const groupLabel = groupLabelForDate(dayRowsForDate, groupsList) || "";
+        dayRowsForDate.forEach((row) => {
+          row.sets.forEach((s, i) => {
+            if (s.weight === "" && s.reps === "") return;
+            rows.push([d, groupLabel, row.name, i + 1, s.weight, s.reps]);
+          });
+        });
+      });
+    downloadCSV("setlog-workouts.csv", rows);
+  }
+
+  function exportBodyWeightCSV() {
+    const rows = [["Date", `Weight (${weightUnit})`]];
+    Object.keys(bodyWeights)
+      .sort()
+      .forEach((d) => rows.push([d, bodyWeights[d]]));
+    downloadCSV("setlog-bodyweight.csv", rows);
+  }
+
+  function exportAllCSV() {
+    exportWorkoutsCSV();
+    exportBodyWeightCSV();
+  }
+
   function setDayRows(rows) {
     setLogs((prev) => ({ ...prev, [date]: rows }));
+  }
+
+  async function unmarkRestDay(dateStr) {
+    if (!restDays.includes(dateStr)) return;
+    setRestDays((prev) => prev.filter((d) => d !== dateStr));
+    try {
+      await api(`/api/rest-days/${dateStr}`, { method: "DELETE" });
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
+  async function toggleRestDay() {
+    if (isRestDay(date)) {
+      await unmarkRestDay(date);
+      return;
+    }
+    const existingRows = logs[date] || [];
+    const hasData = existingRows.some((r) => r.sets.some((s) => s.weight !== "" || s.reps !== ""));
+    if (existingRows.length > 0) {
+      const confirmed = window.confirm(
+        hasData
+          ? "Marking this as a rest day will delete the drills and weight/rep data currently logged for this date. Continue?"
+          : "Marking this as a rest day will clear the drills currently loaded for this date. Continue?"
+      );
+      if (!confirmed) return;
+      try {
+        await Promise.all(existingRows.map((row) => api(`/api/entries/${row.id}`, { method: "DELETE" })));
+      } catch (err) {
+        setLoadError(err.message);
+      }
+      setLogs((prev) => ({ ...prev, [date]: [] }));
+      setSelectedLogGroup("");
+    }
+    setRestDays((prev) => [...prev, date]);
+    try {
+      await api("/api/rest-days", { method: "POST", body: JSON.stringify({ entry_date: date }) });
+    } catch (err) {
+      setLoadError(err.message);
+    }
   }
 
   async function selectGroupForDay(groupName) {
@@ -359,6 +472,7 @@ export default function WorkoutTracker() {
 
     setSelectedLogGroup(groupName);
     if (!groupName) return;
+    if (isRestDay(date)) unmarkRestDay(date);
 
     // Delete existing rows in parallel (not one-by-one) to avoid lag
     if (existingRows.length > 0) {
@@ -395,6 +509,7 @@ export default function WorkoutTracker() {
   }
 
   async function addManualRow() {
+    if (isRestDay(date)) unmarkRestDay(date);
     try {
       const { entry } = await api("/api/entries", {
         method: "POST",
@@ -611,6 +726,14 @@ export default function WorkoutTracker() {
               </button>
             ))}
           </div>
+          <button
+            onClick={exportAllCSV}
+            className="px-3 py-2 rounded-md text-sm font-medium flex items-center gap-1.5"
+            style={{ border: "1px solid #232B40", color: "#8B98B5" }}
+            title="Export workouts and body weight as CSV"
+          >
+            <Download size={14} /> Export CSV
+          </button>
         </div>
 
         {tab === "library" && (
@@ -745,11 +868,35 @@ export default function WorkoutTracker() {
                   (loading a different group replaces this day's drills)
                 </span>
               )}
-              <button onClick={addManualRow} className="ml-auto px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#FFFFFF" }}>
-                <Plus size={13} /> Add Drill Row
+              <button
+                onClick={toggleRestDay}
+                className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1 ml-auto"
+                style={{
+                  background: isRestDay(date) ? "#3A2F0C" : "transparent",
+                  border: `1px solid ${isRestDay(date) ? "#F0D98A" : "#232B40"}`,
+                  color: isRestDay(date) ? "#F0D98A" : "#8B98B5",
+                }}
+              >
+                <Moon size={13} /> {isRestDay(date) ? "Rest Day" : "Mark as Rest Day"}
               </button>
+              {!isRestDay(date) && (
+                <button onClick={addManualRow} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#FFFFFF" }}>
+                  <Plus size={13} /> Add Drill Row
+                </button>
+              )}
             </div>
 
+            {isRestDay(date) ? (
+              <div className="rounded-lg p-8 text-center" style={{ border: "1px dashed #3A2F0C", background: "#121826" }}>
+                <Moon size={22} color="#F0D98A" style={{ margin: "0 auto 8px" }} />
+                <p className="text-sm font-medium" style={{ color: "#F0D98A" }}>
+                  Rest day
+                </p>
+                <p className="text-xs mt-1" style={{ color: "#5C6B8A" }}>
+                  Toggle off "Rest Day" above to log a workout for this date instead.
+                </p>
+              </div>
+            ) : (
             <div className="rounded-lg overflow-hidden" style={{ border: "1px solid #232B40" }}>
               <table className="w-full text-sm border-collapse">
                 <thead>
@@ -833,11 +980,66 @@ export default function WorkoutTracker() {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
         )}
 
         {tab === "dashboard" && (
           <div className="space-y-6">
+            {/* Goal card */}
+            <div className="rounded-lg p-4" style={{ background: "#121826", border: "1px solid #232B40" }}>
+              <div className="flex items-center gap-2 mb-3">
+                <Target size={16} color={ACCENT} />
+                <h3 className="font-semibold text-sm">Weekly Goal</h3>
+              </div>
+              <div className="flex flex-wrap items-end gap-3 mb-4">
+                <div>
+                  <label className="block text-xs mb-1" style={{ color: "#5C6B8A" }}>
+                    Sessions per week
+                  </label>
+                  <input
+                    value={goalDraft}
+                    onChange={(e) => setGoalDraft(e.target.value)}
+                    onBlur={saveGoal}
+                    onKeyDown={(e) => e.key === "Enter" && saveGoal()}
+                    inputMode="numeric"
+                    placeholder="e.g. 4"
+                    className="w-20 px-2.5 py-2 rounded-md text-sm outline-none tabular-nums"
+                    style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA" }}
+                  />
+                </div>
+                <button onClick={saveGoal} className="px-3 py-2 rounded-md text-sm font-medium" style={{ background: ACCENT, color: "#FFFFFF" }}>
+                  Save
+                </button>
+              </div>
+
+              {weeklyGoal ? (
+                <div className="rounded-md p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs" style={{ color: "#5C6B8A" }}>
+                      This week
+                    </span>
+                    <span className="text-sm font-semibold tabular-nums" style={{ color: currentWeekSessionCount >= weeklyGoal ? GOLD : "#F5F7FA" }}>
+                      {currentWeekSessionCount} / {weeklyGoal} sessions
+                    </span>
+                  </div>
+                  <div className="rounded-full overflow-hidden" style={{ background: "#232B40", height: "6px" }}>
+                    <div
+                      style={{
+                        width: `${Math.min(100, (currentWeekSessionCount / weeklyGoal) * 100)}%`,
+                        background: currentWeekSessionCount >= weeklyGoal ? GOLD : ACCENT,
+                        height: "100%",
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs" style={{ color: "#5C6B8A" }}>
+                  Set a weekly session target to track adherence here.
+                </p>
+              )}
+            </div>
+
             {/* Monthly Stats / Progress card */}
             <div className="rounded-lg p-4" style={{ background: "#121826", border: "1px solid #232B40" }}>
               <div className="flex rounded-md overflow-hidden border mb-4" style={{ borderColor: "#232B40", width: "fit-content" }}>
@@ -894,54 +1096,6 @@ export default function WorkoutTracker() {
                     </div>
                   </div>
 
-                  {/* Calendar */}
-                  <div className="grid mb-5" style={{ gridTemplateColumns: "repeat(7, 1fr)", border: "1px solid #232B40", borderRight: "none", borderBottom: "none" }}>
-                    {["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map((d) => (
-                      <div key={d} className="text-center py-1.5" style={{ fontSize: "10px", color: "#5C6B8A", borderRight: "1px solid #232B40", borderBottom: "1px solid #232B40" }}>
-                        {d}
-                      </div>
-                    ))}
-                    {calendarDays.map((day) => {
-                      const rows = logs[day.dateStr] || [];
-                      const label = groupLabelForDate(rows, groupsList);
-                      const clickable = rows.length > 0;
-                      return (
-                        <div
-                          key={day.dateStr}
-                          onClick={clickable ? () => setCalendarPopupDate(day.dateStr) : undefined}
-                          className="p-1.5"
-                          style={{
-                            minHeight: "56px",
-                            borderRight: "1px solid #232B40",
-                            borderBottom: "1px solid #232B40",
-                            opacity: day.inMonth ? 1 : 0.3,
-                            cursor: clickable ? "pointer" : "default",
-                            background: clickable ? "transparent" : "transparent",
-                          }}
-                        >
-                          <div className="text-xs mb-1" style={{ color: "#F5F7FA" }}>
-                            {day.dayNum}
-                          </div>
-                          {label && (
-                            <div
-                              className="text-center"
-                              style={{
-                                fontSize: "10px",
-                                fontWeight: 600,
-                                padding: "2px 4px",
-                                borderRadius: "4px",
-                                background: label === "Custom" ? "#3A2F0C" : "#0C2A5C",
-                                color: label === "Custom" ? "#F0D98A" : "#B5D4F4",
-                              }}
-                            >
-                              {label}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
                   <div className="mb-5 flex items-center gap-6">
                     <div>
                       <p className="text-xs mb-1" style={{ color: "#5C6B8A" }}>
@@ -957,6 +1111,54 @@ export default function WorkoutTracker() {
                       </p>
                       <p className="text-2xl font-bold tabular-nums">{monthWeeks.length}</p>
                     </div>
+                  </div>
+
+                  {/* Calendar */}
+                  <div className="grid mb-5" style={{ gridTemplateColumns: "repeat(7, 1fr)", border: "1px solid #232B40", borderRight: "none", borderBottom: "none" }}>
+                    {["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map((d) => (
+                      <div key={d} className="text-center py-1.5" style={{ fontSize: "10px", color: "#5C6B8A", borderRight: "1px solid #232B40", borderBottom: "1px solid #232B40" }}>
+                        {d}
+                      </div>
+                    ))}
+                    {calendarDays.map((day) => {
+                      const rows = logs[day.dateStr] || [];
+                      const rest = isRestDay(day.dateStr);
+                      const label = rest ? "Rest" : groupLabelForDate(rows, groupsList);
+                      const clickable = rows.length > 0 || rest;
+                      return (
+                        <div
+                          key={day.dateStr}
+                          onClick={clickable ? () => setCalendarPopupDate(day.dateStr) : undefined}
+                          className="p-1.5"
+                          style={{
+                            minHeight: "56px",
+                            borderRight: "1px solid #232B40",
+                            borderBottom: "1px solid #232B40",
+                            opacity: day.inMonth ? 1 : 0.3,
+                            cursor: clickable ? "pointer" : "default",
+                          }}
+                        >
+                          <div className="text-xs mb-1" style={{ color: "#F5F7FA" }}>
+                            {day.dayNum}
+                          </div>
+                          {label && (
+                            <div
+                              className="text-center"
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                padding: "2px 4px",
+                                borderRadius: "4px",
+                                background: rest ? "#232B40" : label === "Custom" ? "#3A2F0C" : "#0C2A5C",
+                                color: rest ? "#8B98B5" : label === "Custom" ? "#F0D98A" : "#B5D4F4",
+                              }}
+                            >
+                              {label}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
 
                   {!dashGroup && (
@@ -1322,15 +1524,19 @@ export default function WorkoutTracker() {
               style={{ background: "#121826", border: `1px solid ${GOLD}`, borderRadius: "8px", padding: "18px 20px", maxWidth: "560px", width: "100%", maxHeight: "80vh", overflowY: "auto" }}
             >
               <div className="flex items-center justify-between mb-3">
-                <p className="text-sm font-semibold" style={{ color: GOLD }}>
+                <p className="text-sm font-semibold" style={{ color: calendarPopupIsRest ? "#F0D98A" : GOLD }}>
                   {calendarPopupDate}
-                  {calendarPopupGroupLabel ? ` — ${calendarPopupGroupLabel}` : ""}
+                  {calendarPopupIsRest ? " — Rest Day" : calendarPopupGroupLabel ? ` — ${calendarPopupGroupLabel}` : ""}
                 </p>
                 <button onClick={() => setCalendarPopupDate(null)} style={{ color: "#5C6B8A" }}>
                   <X size={16} />
                 </button>
               </div>
-              {calendarPopupRows.length === 0 ? (
+              {calendarPopupIsRest ? (
+                <p className="text-sm" style={{ color: "#5C6B8A" }}>
+                  Marked as a rest day — no drills logged.
+                </p>
+              ) : calendarPopupRows.length === 0 ? (
                 <p className="text-sm" style={{ color: "#5C6B8A" }}>
                   No drills logged.
                 </p>
