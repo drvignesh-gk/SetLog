@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Plus, X, Dumbbell, ClipboardList, Trash2, TrendingUp, ArrowRight, LayoutDashboard, Scale, GripVertical, Download, Target, Moon, Lock, Edit3, CheckCircle } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 
@@ -158,6 +158,15 @@ async function api(path, opts) {
 
 export default function WorkoutTracker() {
   const [loading, setLoading] = useState(true);
+  // Synchronous guard against duplicate submissions (double-click, repeated Enter while a
+  // request is still in flight). A ref is used instead of state because the check must be
+  // instantaneous — state updates are async and wouldn't block a second click in time.
+  const pendingRef = useRef(new Set());
+  function withLock(key, fn) {
+    if (pendingRef.current.has(key)) return;
+    pendingRef.current.add(key);
+    Promise.resolve(fn()).finally(() => pendingRef.current.delete(key));
+  }
   const [loadError, setLoadError] = useState("");
 
   const [tab, setTab] = useState("log");
@@ -567,6 +576,8 @@ export default function WorkoutTracker() {
   }
 
   async function addManualRow() {
+    if (pendingRef.current.has("addManualRow")) return;
+    pendingRef.current.add("addManualRow");
     if (isRestDay(date)) unmarkRestDay(date);
     try {
       const { entry } = await api("/api/entries", {
@@ -582,6 +593,8 @@ export default function WorkoutTracker() {
       }));
     } catch (err) {
       setLoadError(err.message);
+    } finally {
+      pendingRef.current.delete("addManualRow");
     }
   }
 
@@ -627,15 +640,38 @@ export default function WorkoutTracker() {
     }
   }
 
+  async function clearDay() {
+    const existingRows = logs[date] || [];
+    if (existingRows.length === 0) return;
+    const hasData = existingRows.some((r) => r.sets.some((s) => s.weight !== "" || s.reps !== ""));
+    const confirmed = window.confirm(
+      hasData
+        ? "Clear this day's log? This deletes every drill and weight/rep entry logged for this date."
+        : "Clear this day's log? This removes the drill rows currently loaded for this date."
+    );
+    if (!confirmed) return;
+    setSelectedLogGroup("");
+    setLogs((prev) => ({ ...prev, [date]: [] }));
+    try {
+      await Promise.all(existingRows.map((row) => api(`/api/entries/${row.id}`, { method: "DELETE" })));
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
   async function addGroup() {
     const name = newGroupName.trim();
     if (!name || groupsList.some((g) => g.name === name)) return;
+    if (pendingRef.current.has("addGroup")) return;
+    pendingRef.current.add("addGroup");
     try {
       const { group } = await api("/api/groups", { method: "POST", body: JSON.stringify({ name }) });
       setGroupsList([...groupsList, { ...group, drills: [] }]);
       setNewGroupName("");
     } catch (err) {
       setLoadError(err.message);
+    } finally {
+      pendingRef.current.delete("addGroup");
     }
   }
 
@@ -651,15 +687,20 @@ export default function WorkoutTracker() {
   async function addDrillToGroup(group) {
     const text = (newDrillDraft[group.name] || "").trim();
     if (!text) return;
+    const lockKey = `addDrill-${group.id}`;
+    if (pendingRef.current.has(lockKey)) return;
+    pendingRef.current.add(lockKey);
     try {
       const { drill } = await api("/api/drills", {
         method: "POST",
         body: JSON.stringify({ group_id: group.id, name: text }),
       });
-      setGroupsList(groupsList.map((g) => (g.id === group.id ? { ...g, drills: [...g.drills, drill] } : g)));
-      setNewDrillDraft({ ...newDrillDraft, [group.name]: "" });
+      setGroupsList((prev) => prev.map((g) => (g.id === group.id ? { ...g, drills: [...g.drills, drill] } : g)));
+      setNewDrillDraft((prev) => ({ ...prev, [group.name]: "" }));
     } catch (err) {
       setLoadError(err.message);
+    } finally {
+      pendingRef.current.delete(lockKey);
     }
   }
 
@@ -701,6 +742,8 @@ export default function WorkoutTracker() {
   async function addBodyWeight() {
     const w = parseFloat(newWeightVal);
     if (!newWeightDate || isNaN(w) || w <= 0) return;
+    if (pendingRef.current.has("addBodyWeight")) return;
+    pendingRef.current.add("addBodyWeight");
     setBodyWeights((prev) => ({ ...prev, [newWeightDate]: String(w) }));
     setNewWeightVal("");
     try {
@@ -710,6 +753,8 @@ export default function WorkoutTracker() {
       });
     } catch (err) {
       setLoadError(err.message);
+    } finally {
+      pendingRef.current.delete("addBodyWeight");
     }
   }
 
@@ -948,6 +993,11 @@ export default function WorkoutTracker() {
               {!isRestDay(date) && !isLocked(date) && (
                 <button onClick={addManualRow} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#FFFFFF" }}>
                   <Plus size={13} /> Add Drill Row
+                </button>
+              )}
+              {!isRestDay(date) && !isLocked(date) && dayRows.length > 0 && (
+                <button onClick={clearDay} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ border: "1px solid #232B40", color: "#5C6B8A" }}>
+                  <Trash2 size={13} /> Clear Day
                 </button>
               )}
               {!isRestDay(date) &&
