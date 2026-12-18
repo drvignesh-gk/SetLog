@@ -28,6 +28,7 @@ create table if not exists daily_entries (
   position int not null default 0,
   created_at timestamptz not null default now()
 );
+alter table daily_entries add column if not exists skipped boolean not null default false;
 create index if not exists daily_entries_date_idx on daily_entries (entry_date);
 
 -- The 4 sets per daily_entries row. Weight is always stored in kg;
