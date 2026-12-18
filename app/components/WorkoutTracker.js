@@ -131,17 +131,57 @@ function bestSetForDrill(logs, dates, drillName) {
   });
   return best;
 }
-function groupScoreForWeek(logs, weekObj, drillNames) {
-  let sum = 0;
-  let count = 0;
-  drillNames.forEach((name) => {
-    const best = bestSetForDrill(logs, weekObj.dates, name);
-    if (best) {
-      sum += best.score;
-      count += 1;
-    }
+const SKIP_PENALTY = 1; // percentage points per extra skipped drill (end week vs start week)
+
+function weekDrillInfo(logs, dates, drillName) {
+  const target = drillName.trim().toLowerCase();
+  const best = bestSetForDrill(logs, dates, drillName);
+  let skipped = false;
+  dates.forEach((d) => {
+    (logs[d] || []).forEach((row) => {
+      if (row.skipped && row.name.trim().toLowerCase() === target) skipped = true;
+    });
   });
-  return count > 0 ? { sum, count } : null;
+  return { best, skipped: !best && skipped };
+}
+
+// Compares two weeks for one group. Drills = library drills plus anything logged on that group's days.
+function compareWeeks(logs, groupsList, groupName, startDates, endDates) {
+  const g = groupsList.find((x) => x.name === groupName);
+  const names = [];
+  const seen = new Set();
+  const add = (n) => {
+    const k = (n || "").trim().toLowerCase();
+    if (!k || seen.has(k)) return;
+    seen.add(k);
+    names.push(n.trim());
+  };
+  if (g) g.drills.forEach((d) => add(d.name));
+  [...startDates, ...endDates].forEach((d) => {
+    const rows = logs[d] || [];
+    if (rows.length && groupLabelForDate(rows, groupsList) === groupName) rows.forEach((r) => add(r.name));
+  });
+  const rows = names.map((drillName) => {
+    const start = weekDrillInfo(logs, startDates, drillName);
+    const end = weekDrillInfo(logs, endDates, drillName);
+    const pct = start.best && end.best && start.best.score > 0 ? ((end.best.score - start.best.score) / start.best.score) * 100 : null;
+    let status = "none";
+    if (start.best && end.best) status = "matched";
+    else if (end.skipped) status = "skipped";
+    else if (end.best && !start.best) status = "new";
+    else if (start.best && !end.best) status = "notlogged";
+    return { drillName, start: start.best, end: end.best, startSkipped: start.skipped, endSkipped: end.skipped, pct, status };
+  });
+  const matched = rows.filter((r) => r.pct !== null);
+  const strengthPct = matched.length ? matched.reduce((a, r) => a + r.pct, 0) / matched.length : null;
+  const startDone = rows.filter((r) => r.start).length;
+  const endDone = rows.filter((r) => r.end).length;
+  const startSkipped = rows.filter((r) => r.startSkipped).length;
+  const endSkipped = rows.filter((r) => r.endSkipped).length;
+  const skipAdj = -SKIP_PENALTY * (endSkipped - startSkipped);
+  const hasBasis = strengthPct !== null || endSkipped !== startSkipped;
+  const headline = hasBasis ? (strengthPct ?? 0) + skipAdj : null;
+  return { rows, matchedCount: matched.length, strengthPct, skipAdj, headline, startDone, endDone, startSkipped, endSkipped };
 }
 
 async function api(path, opts) {
@@ -225,6 +265,7 @@ export default function WorkoutTracker() {
           logsObj[e.entry_date].push({
             id: e.id,
             name: e.drill_name,
+            skipped: !!e.skipped,
             sets: [1, 2, 3, 4].map((n) => {
               const s = e.sets.find((x) => x.set_number === n);
               return {
@@ -256,7 +297,7 @@ export default function WorkoutTracker() {
   Object.keys(logs)
     .sort()
     .forEach((dateStr) => {
-      if ((logs[dateStr] || []).length === 0) return;
+      if (!(logs[dateStr] || []).some((r) => !r.skipped)) return;
       const key = getWeekKey(dateStr);
       if (!weekMap[key]) weekMap[key] = { key, label: weekLabel(dateStr), dates: [] };
       weekMap[key].dates.push(dateStr);
@@ -269,21 +310,10 @@ export default function WorkoutTracker() {
     const g = groupsList.find((g) => g.name === groupName);
     return g ? g.drills.map((d) => d.name) : [];
   };
-  const progDrills = progGroup ? groupDrillNames(progGroup) : [];
-
-  const progressRows =
-    startWeekObj && endWeekObj
-      ? progDrills.map((drillName) => {
-          const start = bestSetForDrill(logs, startWeekObj.dates, drillName);
-          const end = bestSetForDrill(logs, endWeekObj.dates, drillName);
-          const pct = start && end && start.score > 0 ? ((end.score - start.score) / start.score) * 100 : null;
-          return { drillName, start, end, pct };
-        })
-      : [];
-  const scoredRows = progressRows.filter((r) => r.start && r.end);
-  const overallStartSum = scoredRows.reduce((a, r) => a + r.start.score, 0);
-  const overallEndSum = scoredRows.reduce((a, r) => a + r.end.score, 0);
-  const overallPct = overallStartSum > 0 ? ((overallEndSum - overallStartSum) / overallStartSum) * 100 : null;
+  const progCmp =
+    progGroup && startWeekObj && endWeekObj ? compareWeeks(logs, groupsList, progGroup, startWeekObj.dates, endWeekObj.dates) : null;
+  const progressRows = progCmp ? progCmp.rows.filter((r) => r.status !== "none" || r.startSkipped) : [];
+  const overallPct = progCmp ? progCmp.headline : null;
 
   const monthSet = new Set();
   Object.keys(logs).forEach((d) => {
@@ -292,18 +322,23 @@ export default function WorkoutTracker() {
   const monthsList = Array.from(monthSet).sort();
 
   const workoutDaysInMonth = dashMonth
-    ? Object.keys(logs).filter((d) => monthKey(d) === dashMonth && (logs[d] || []).length > 0).length
+    ? Object.keys(logs).filter((d) => monthKey(d) === dashMonth && (logs[d] || []).some((r) => !r.skipped)).length
     : 0;
   const monthWeeks = dashMonth ? weeksList.filter((w) => w.dates.some((d) => monthKey(d) === dashMonth)) : [];
-  const dashDrills = dashGroup ? groupDrillNames(dashGroup) : [];
+  let runningIndex = null;
   const weekProgression = monthWeeks.map((w, i) => {
-    const scoreObj = dashGroup ? groupScoreForWeek(logs, w, dashDrills) : null;
-    const prevScoreObj = dashGroup && i > 0 ? groupScoreForWeek(logs, monthWeeks[i - 1], dashDrills) : null;
-    const pct =
-      scoreObj && prevScoreObj && prevScoreObj.sum > 0 ? ((scoreObj.sum - prevScoreObj.sum) / prevScoreObj.sum) * 100 : null;
-    return { week: w, scoreObj, pct };
+    const prev = i > 0 ? monthWeeks[i - 1] : null;
+    const cmp = dashGroup && prev ? compareWeeks(logs, groupsList, dashGroup, prev.dates, w.dates) : null;
+    const own = dashGroup ? compareWeeks(logs, groupsList, dashGroup, [], w.dates) : null;
+    const hasData = !!own && (own.endDone > 0 || own.endSkipped > 0);
+    const pct = cmp ? cmp.headline : null;
+    if (hasData) {
+      if (runningIndex === null) runningIndex = 100;
+      else if (pct !== null) runningIndex = runningIndex * (1 + pct / 100);
+    }
+    return { week: w, hasData, pct, index: hasData ? runningIndex : null, done: own ? own.endDone : 0, skipped: own ? own.endSkipped : 0 };
   });
-  const chartData = weekProgression.filter((wp) => wp.scoreObj).map((wp) => ({ week: wp.week.label, score: Math.round(wp.scoreObj.sum) }));
+  const chartData = weekProgression.filter((wp) => wp.index !== null).map((wp) => ({ week: wp.week.label, score: Math.round(wp.index * 10) / 10 }));
 
   const weightDates = Object.keys(bodyWeights).sort();
   const firstWeight = weightDates.length ? parseFloat(bodyWeights[weightDates[0]]) : null;
@@ -383,7 +418,49 @@ export default function WorkoutTracker() {
     }
   }
 
+  const rowHasSets = (r) => r.sets.some((s) => s.weight !== "" || s.reps !== "");
+
+  async function setRowSkipped(rowId, value) {
+    setLogs((prev) => ({
+      ...prev,
+      [date]: (prev[date] || []).map((r) =>
+        r.id === rowId
+          ? { ...r, skipped: value, sets: value ? r.sets.map((s) => ({ ...s, weight: "", reps: "" })) : r.sets }
+          : r
+      ),
+    }));
+  }
+
+  async function toggleSkip(row) {
+    if (isLocked(date)) return;
+    const next = !row.skipped;
+    if (next && rowHasSets(row)) {
+      if (!window.confirm(`Skipping "${row.name || "this drill"}" will clear the weights and reps entered for it. Continue?`)) return;
+    }
+    await setRowSkipped(row.id, next);
+    try {
+      await api(`/api/entries/${row.id}`, { method: "PUT", body: JSON.stringify({ skipped: next }) });
+      if (next) {
+        await Promise.all(
+          row.sets.filter((s) => s.id).map((s) => api(`/api/sets/${s.id}`, { method: "PUT", body: JSON.stringify({ weight_kg: "", reps: "" }) }))
+        );
+      }
+    } catch (err) {
+      setLoadError(err.message);
+    }
+  }
+
   async function lockDay() {
+    // Any drill left blank at lock time counts as skipped
+    const blanks = (logs[date] || []).filter((r) => !r.skipped && !rowHasSets(r));
+    if (blanks.length) {
+      setLogs((prev) => ({ ...prev, [date]: (prev[date] || []).map((r) => (blanks.some((b) => b.id === r.id) ? { ...r, skipped: true } : r)) }));
+      try {
+        await Promise.all(blanks.map((r) => api(`/api/entries/${r.id}`, { method: "PUT", body: JSON.stringify({ skipped: true }) })));
+      } catch (err) {
+        setLoadError(err.message);
+      }
+    }
     setLockedDays((prev) => [...prev, date]);
     try {
       await api("/api/locked-days", { method: "POST", body: JSON.stringify({ entry_date: date }) });
@@ -415,7 +492,7 @@ export default function WorkoutTracker() {
   }
 
   function exportWorkoutsCSV() {
-    const rows = [["Date", "Workout Day", "Drill", "Set", `Weight (${weightUnit})`, "Reps"]];
+    const rows = [["Date", "Workout Day", "Drill", "Set", `Weight (${weightUnit})`, "Reps", "Skipped"]];
     Object.keys(logs)
       .sort()
       .forEach((d) => {
@@ -423,9 +500,13 @@ export default function WorkoutTracker() {
         if (dayRowsForDate.length === 0) return;
         const groupLabel = groupLabelForDate(dayRowsForDate, groupsList) || "";
         dayRowsForDate.forEach((row) => {
+          if (row.skipped) {
+            rows.push([d, groupLabel, row.name, "", "", "", "yes"]);
+            return;
+          }
           row.sets.forEach((s, i) => {
             if (s.weight === "" && s.reps === "") return;
-            rows.push([d, groupLabel, row.name, i + 1, s.weight, s.reps]);
+            rows.push([d, groupLabel, row.name, i + 1, s.weight, s.reps, ""]);
           });
         });
       });
@@ -1029,7 +1110,7 @@ export default function WorkoutTracker() {
                         Set {n}
                       </th>
                     ))}
-                    <th rowSpan={2} className="w-8" />
+                    <th rowSpan={2} className="w-16" />
                   </tr>
                   <tr style={{ background: "#121826" }}>
                     {[0, 1, 2, 3].map((n) => (
@@ -1053,7 +1134,7 @@ export default function WorkoutTracker() {
                     </tr>
                   )}
                   {dayRows.map((row, ri) => (
-                    <tr key={row.id} style={{ background: ri % 2 === 0 ? "#0D1220" : "#0A0E1A" }}>
+                    <tr key={row.id} style={{ background: ri % 2 === 0 ? "#0D1220" : "#0A0E1A", opacity: row.skipped ? 0.55 : 1 }}>
                       <td className="px-3 py-1.5" style={{ borderRight: "1px solid #232B40" }}>
                         <input
                           value={row.name}
@@ -1062,8 +1143,13 @@ export default function WorkoutTracker() {
                           placeholder="Drill name"
                           disabled={isLocked(date)}
                           className="w-full bg-transparent outline-none text-sm"
-                          style={{ color: "#F5F7FA" }}
+                          style={{ color: "#F5F7FA", textDecoration: row.skipped ? "line-through" : "none" }}
                         />
+                        {row.skipped && (
+                          <span className="text-xs font-semibold" style={{ color: "#FF5C5C" }}>
+                            Skipped
+                          </span>
+                        )}
                       </td>
                       {row.sets.map((s, si) => (
                         <React.Fragment key={si}>
@@ -1074,7 +1160,7 @@ export default function WorkoutTracker() {
                               onBlur={() => commitSet(row.id, si)}
                               placeholder={weightUnit}
                               inputMode="decimal"
-                              disabled={isLocked(date)}
+                              disabled={isLocked(date) || row.skipped}
                               className="w-14 text-center bg-transparent outline-none text-sm tabular-nums"
                               style={{ color: "#F5F7FA" }}
                             />
@@ -1086,18 +1172,28 @@ export default function WorkoutTracker() {
                               onBlur={() => commitSet(row.id, si)}
                               placeholder="#"
                               inputMode="numeric"
-                              disabled={isLocked(date)}
+                              disabled={isLocked(date) || row.skipped}
                               className="w-12 text-center bg-transparent outline-none text-sm tabular-nums"
                               style={{ color: "#F5F7FA" }}
                             />
                           </td>
                         </React.Fragment>
                       ))}
-                      <td className="text-center">
+                      <td className="text-center whitespace-nowrap px-1">
                         {!isLocked(date) && (
-                          <button onClick={() => removeRow(row.id)} style={{ color: "#5C6B8A" }}>
-                            <X size={14} />
-                          </button>
+                          <>
+                            <button
+                              onClick={() => toggleSkip(row)}
+                              title={row.skipped ? "Undo skip" : "Skip this drill"}
+                              className="text-xs px-1.5 py-0.5 rounded mr-1"
+                              style={{ border: `1px solid ${row.skipped ? "#FF5C5C" : "#232B40"}`, color: row.skipped ? "#FF5C5C" : "#8B98B5" }}
+                            >
+                              {row.skipped ? "Undo" : "Skip"}
+                            </button>
+                            <button onClick={() => removeRow(row.id)} style={{ color: "#5C6B8A" }}>
+                              <X size={14} />
+                            </button>
+                          </>
                         )}
                       </td>
                     </tr>
@@ -1257,8 +1353,8 @@ export default function WorkoutTracker() {
                         <LineChart data={chartData} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
                           <CartesianGrid stroke="#232B40" strokeDasharray="3 3" vertical={false} />
                           <XAxis dataKey="week" tick={{ fill: "#8B98B5", fontSize: 12 }} axisLine={{ stroke: "#232B40" }} tickLine={false} />
-                          <YAxis tick={{ fill: "#8B98B5", fontSize: 12 }} axisLine={{ stroke: "#232B40" }} tickLine={false} width={40} />
-                          <Tooltip contentStyle={{ background: "#121826", border: "1px solid #232B40", borderRadius: 6, fontSize: 13 }} labelStyle={{ color: "#8B98B5" }} itemStyle={{ color: GOLD }} />
+                          <YAxis domain={["auto", "auto"]} tick={{ fill: "#8B98B5", fontSize: 12 }} axisLine={{ stroke: "#232B40" }} tickLine={false} width={40} />
+                          <Tooltip formatter={(v) => [v, "Index"]} contentStyle={{ background: "#121826", border: "1px solid #232B40", borderRadius: 6, fontSize: 13 }} labelStyle={{ color: "#8B98B5" }} itemStyle={{ color: GOLD }} />
                           <Line type="monotone" dataKey="score" stroke={GOLD} strokeWidth={2} dot={{ fill: GOLD, r: 4 }} activeDot={{ r: 6 }} />
                         </LineChart>
                       </ResponsiveContainer>
@@ -1274,17 +1370,20 @@ export default function WorkoutTracker() {
                               Week
                             </th>
                             <th className="text-center px-3 py-2 font-medium" style={{ color: "#8B98B5", borderRight: "1px solid #232B40" }}>
-                              {dashGroup} combined score
+                              {dashGroup} index (first week = 100)
                             </th>
                             <th className="text-center px-3 py-2 font-medium" style={{ color: "#8B98B5" }}>
                               Week-over-week
+                            </th>
+                            <th className="text-center px-3 py-2 font-medium" style={{ color: "#8B98B5", borderLeft: "1px solid #232B40" }}>
+                              Done / skipped
                             </th>
                           </tr>
                         </thead>
                         <tbody>
                           {weekProgression.length === 0 && (
                             <tr>
-                              <td colSpan={3} className="text-center py-6 text-sm" style={{ color: "#5C6B8A" }}>
+                              <td colSpan={4} className="text-center py-6 text-sm" style={{ color: "#5C6B8A" }}>
                                 No weeks with data in this month.
                               </td>
                             </tr>
@@ -1295,7 +1394,7 @@ export default function WorkoutTracker() {
                                 {wp.week.label}
                               </td>
                               <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #232B40" }}>
-                                {wp.scoreObj ? wp.scoreObj.sum.toFixed(0) : <span style={{ color: "#5C6B8A" }}>No data</span>}
+                                {wp.index !== null ? wp.index.toFixed(1) : <span style={{ color: "#5C6B8A" }}>No data</span>}
                               </td>
                               <td className="text-center px-3 py-2 font-semibold tabular-nums">
                                 {wp.pct === null ? (
@@ -1305,6 +1404,15 @@ export default function WorkoutTracker() {
                                     {wp.pct >= 0 ? "+" : ""}
                                     {wp.pct.toFixed(1)}%
                                   </span>
+                                )}
+                              </td>
+                              <td className="text-center px-3 py-2 tabular-nums" style={{ borderLeft: "1px solid #232B40", color: "#8B98B5" }}>
+                                {wp.hasData ? (
+                                  <>
+                                    {wp.done} / <span style={{ color: wp.skipped > 0 ? "#FF5C5C" : "#8B98B5" }}>{wp.skipped}</span>
+                                  </>
+                                ) : (
+                                  "—"
                                 )}
                               </td>
                             </tr>
@@ -1458,13 +1566,13 @@ export default function WorkoutTracker() {
 
                   {progGroup && startWeekObj && endWeekObj && (
                     <>
-                      <div className="rounded-lg p-5 mb-5 flex items-center justify-between" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                      <div className="rounded-lg p-5 mb-3 flex items-center justify-between gap-4" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
                         <div>
                           <p className="text-xs mb-1" style={{ color: "#5C6B8A" }}>
-                            {progGroup} · combined score, {startWeekObj.label} → {endWeekObj.label}
+                            {progGroup} · {startWeekObj.label} → {endWeekObj.label}
                           </p>
                           <p className="text-xs" style={{ color: "#5C6B8A" }}>
-                            Score = weight × (1 + reps/30), estimated-1RM basis, best set per drill
+                            Strength on repeated drills (avg of per-drill e1RM change) − {SKIP_PENALTY} point per extra skipped drill
                           </p>
                         </div>
                         <div className="text-right">
@@ -1478,6 +1586,28 @@ export default function WorkoutTracker() {
                               {overallPct.toFixed(1)}%
                             </span>
                           )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-3 mb-5">
+                        <div className="rounded-lg p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>Strength change</p>
+                          <p className="text-lg font-bold tabular-nums" style={{ color: progCmp.strengthPct === null ? "#5C6B8A" : progCmp.strengthPct >= 0 ? GOLD : "#FF5C5C" }}>
+                            {progCmp.strengthPct === null ? "—" : `${progCmp.strengthPct >= 0 ? "+" : ""}${progCmp.strengthPct.toFixed(1)}%`}
+                          </p>
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>{progCmp.matchedCount} drill{progCmp.matchedCount === 1 ? "" : "s"} compared</p>
+                        </div>
+                        <div className="rounded-lg p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>Skip adjustment</p>
+                          <p className="text-lg font-bold tabular-nums" style={{ color: progCmp.skipAdj < 0 ? "#FF5C5C" : progCmp.skipAdj > 0 ? GOLD : "#F5F7FA" }}>
+                            {progCmp.skipAdj > 0 ? "+" : ""}{progCmp.skipAdj.toFixed(1)}
+                          </p>
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>{progCmp.startSkipped} → {progCmp.endSkipped} skipped</p>
+                        </div>
+                        <div className="rounded-lg p-3" style={{ background: "#0A0E1A", border: "1px solid #232B40" }}>
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>Drills done</p>
+                          <p className="text-lg font-bold tabular-nums">{progCmp.startDone} → {progCmp.endDone}</p>
+                          <p className="text-xs" style={{ color: "#5C6B8A" }}>start → end week</p>
                         </div>
                       </div>
 
@@ -1513,14 +1643,22 @@ export default function WorkoutTracker() {
                                   {r.drillName}
                                 </td>
                                 <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #232B40" }}>
-                                  {r.start ? `${r.start.weight}${weightUnit} × ${r.start.reps}` : <span style={{ color: "#5C6B8A" }}>No data</span>}
+                                  {r.start ? `${r.start.weight}${weightUnit} × ${r.start.reps}` : r.startSkipped ? <span style={{ color: "#FF5C5C" }}>Skipped</span> : <span style={{ color: "#5C6B8A" }}>No data</span>}
                                 </td>
                                 <td className="text-center px-3 py-2 tabular-nums" style={{ borderRight: "1px solid #232B40" }}>
-                                  {r.end ? `${r.end.weight}${weightUnit} × ${r.end.reps}` : <span style={{ color: "#5C6B8A" }}>No data</span>}
+                                  {r.end ? `${r.end.weight}${weightUnit} × ${r.end.reps}` : r.endSkipped ? <span style={{ color: "#FF5C5C" }}>Skipped</span> : <span style={{ color: "#5C6B8A" }}>No data</span>}
                                 </td>
                                 <td className="text-center px-3 py-2 font-semibold tabular-nums">
                                   {r.pct === null ? (
-                                    <span style={{ color: "#5C6B8A" }}>—</span>
+                                    r.status === "skipped" ? (
+                                      <span style={{ color: "#FF5C5C" }}>Skipped</span>
+                                    ) : r.status === "new" ? (
+                                      <span style={{ color: STEEL }}>New</span>
+                                    ) : r.status === "notlogged" ? (
+                                      <span style={{ color: "#8B98B5" }}>Not logged</span>
+                                    ) : (
+                                      <span style={{ color: "#5C6B8A" }}>—</span>
+                                    )
                                   ) : (
                                     <span style={{ color: r.pct >= 0 ? GOLD : "#FF5C5C" }}>
                                       {r.pct >= 0 ? "+" : ""}
@@ -1599,7 +1737,12 @@ export default function WorkoutTracker() {
                         <td className="py-1" style={{ color: "#F5F7FA" }}>
                           {row.name || "—"}
                         </td>
-                        {row.sets.map((s, si) => (
+                        {row.skipped && (
+                          <td colSpan={8} className="text-center text-xs font-semibold" style={{ color: "#FF5C5C", padding: "5px 4px" }}>
+                            Skipped
+                          </td>
+                        )}
+                        {!row.skipped && row.sets.map((s, si) => (
                           <React.Fragment key={si}>
                             <td className="text-center" style={{ background: SET_TINTS[si].bg, color: "#F5F7FA", padding: "5px 4px" }}>
                               {s.weight || "—"}

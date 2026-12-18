@@ -11,7 +11,7 @@ export async function GET(req) {
   const date = searchParams.get("date");
   const all = searchParams.get("all");
 
-  let entryQuery = sb.from("daily_entries").select("id, entry_date, drill_name, position").order("position");
+  let entryQuery = sb.from("daily_entries").select("id, entry_date, drill_name, position, skipped").order("position");
   if (date) entryQuery = entryQuery.eq("entry_date", date);
   if (!date && !all) {
     return NextResponse.json({ error: "provide ?date= or ?all=1" }, { status: 400 });
