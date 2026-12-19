@@ -823,24 +823,24 @@ export default function WorkoutTracker() {
               SETLOG
             </h1>
           </div>
-          <div className="flex rounded-md overflow-hidden border" style={{ borderColor: "#232B40" }}>
+          <div className="flex rounded-md overflow-hidden border order-last sm:order-none w-full sm:w-auto" style={{ borderColor: "#232B40" }}>
             <button
               onClick={() => setTab("log")}
-              className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
+              className="flex-1 sm:flex-none justify-center px-2 sm:px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
               style={{ background: tab === "log" ? ACCENT : "transparent", color: tab === "log" ? "#FFFFFF" : "#8B98B5" }}
             >
               <ClipboardList size={15} /> Daily Log
             </button>
             <button
               onClick={() => setTab("library")}
-              className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
+              className="flex-1 sm:flex-none justify-center px-2 sm:px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
               style={{ background: tab === "library" ? ACCENT : "transparent", color: tab === "library" ? "#FFFFFF" : "#8B98B5" }}
             >
-              <Dumbbell size={15} /> Drill Library
+              <Dumbbell size={15} /> <span className="hidden sm:inline">Drill Library</span><span className="sm:hidden">Library</span>
             </button>
             <button
               onClick={() => setTab("dashboard")}
-              className="px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
+              className="flex-1 sm:flex-none justify-center px-2 sm:px-4 py-2 text-sm font-medium flex items-center gap-1.5 transition-colors"
               style={{ background: tab === "dashboard" ? ACCENT : "transparent", color: tab === "dashboard" ? "#FFFFFF" : "#8B98B5" }}
             >
               <LayoutDashboard size={15} /> Dashboard
@@ -864,7 +864,7 @@ export default function WorkoutTracker() {
             style={{ border: "1px solid #232B40", color: "#8B98B5" }}
             title="Export workouts and body weight as CSV"
           >
-            <Download size={14} /> Export CSV
+            <Download size={14} /> <span className="hidden sm:inline">Export CSV</span><span className="sm:hidden">CSV</span>
           </button>
         </div>
 
@@ -975,18 +975,18 @@ export default function WorkoutTracker() {
                   setDate(e.target.value);
                   setSelectedLogGroup("");
                 }}
-                className="px-3 py-2 rounded-md text-sm outline-none"
+                className="px-3 py-2 rounded-md text-sm outline-none w-full sm:w-auto"
                 style={{ background: "#121826", border: "1px solid #232B40", color: "#F5F7FA" }}
               />
-              <div className="h-5 w-px" style={{ background: "#232B40" }} />
-              <label className="text-xs" style={{ color: "#5C6B8A" }}>
+              <div className="h-5 w-px hidden sm:block" style={{ background: "#232B40" }} />
+              <label className="text-xs w-full sm:w-auto" style={{ color: "#5C6B8A" }}>
                 Workout day:
               </label>
               <select
                 value={selectedLogGroup}
                 onChange={(e) => selectGroupForDay(e.target.value)}
                 disabled={isLocked(date)}
-                className="px-3 py-2 rounded-md text-sm outline-none"
+                className="px-3 py-2 rounded-md text-sm outline-none w-full sm:w-auto"
                 style={{ background: "#121826", border: `1px solid ${STEEL}`, color: "#F5F7FA", minWidth: "160px", opacity: isLocked(date) ? 0.5 : 1 }}
               >
                 <option value="">Select group…</option>
@@ -997,7 +997,7 @@ export default function WorkoutTracker() {
                 ))}
               </select>
               {selectedLogGroup && !isLocked(date) && (
-                <span className="text-xs" style={{ color: "#5C6B8A" }}>
+                <span className="text-xs hidden sm:inline" style={{ color: "#5C6B8A" }}>
                   (loading a different group replaces this day's drills)
                 </span>
               )}
@@ -1009,7 +1009,7 @@ export default function WorkoutTracker() {
               {!isLocked(date) && (
                 <button
                   onClick={toggleRestDay}
-                  className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1 ml-auto"
+                  className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center justify-center gap-1 flex-1 basis-5/12 sm:basis-auto sm:flex-none sm:ml-auto"
                   style={{
                     background: isRestDay(date) ? "#3A2F0C" : "transparent",
                     border: `1px solid ${isRestDay(date) ? "#F0D98A" : "#232B40"}`,
@@ -1020,22 +1020,22 @@ export default function WorkoutTracker() {
                 </button>
               )}
               {!isRestDay(date) && !isLocked(date) && (
-                <button onClick={addManualRow} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ background: ACCENT, color: "#FFFFFF" }}>
+                <button onClick={addManualRow} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center justify-center gap-1 flex-1 basis-5/12 sm:basis-auto sm:flex-none" style={{ background: ACCENT, color: "#FFFFFF" }}>
                   <Plus size={13} /> Add Drill Row
                 </button>
               )}
               {!isRestDay(date) && !isLocked(date) && dayRows.length > 0 && (
-                <button onClick={clearDay} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ border: "1px solid #232B40", color: "#5C6B8A" }}>
+                <button onClick={clearDay} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center justify-center gap-1 flex-1 basis-5/12 sm:basis-auto sm:flex-none" style={{ border: "1px solid #232B40", color: "#5C6B8A" }}>
                   <Trash2 size={13} /> Clear Day
                 </button>
               )}
               {!isRestDay(date) &&
                 (isLocked(date) ? (
-                  <button onClick={unlockDay} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ border: `1px solid ${GOLD}`, color: GOLD }}>
+                  <button onClick={unlockDay} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center justify-center gap-1 flex-1 basis-5/12 sm:basis-auto sm:flex-none" style={{ border: `1px solid ${GOLD}`, color: GOLD }}>
                     <Edit3 size={13} /> Edit
                   </button>
                 ) : (
-                  <button onClick={lockDay} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1" style={{ background: GOLD, color: "#0A0E1A" }}>
+                  <button onClick={lockDay} className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center justify-center gap-1 flex-1 basis-5/12 sm:basis-auto sm:flex-none" style={{ background: GOLD, color: "#0A0E1A" }}>
                     <CheckCircle size={13} /> Workout Completed
                   </button>
                 ))}
@@ -1098,7 +1098,8 @@ export default function WorkoutTracker() {
                 </p>
               </div>
             ) : (
-            <div className="rounded-lg overflow-hidden" style={{ border: isLocked(date) ? `1px solid ${GOLD}` : "1px solid #232B40" }}>
+            <>
+            <div className="hidden sm:block rounded-lg overflow-hidden" style={{ border: isLocked(date) ? `1px solid ${GOLD}` : "1px solid #232B40" }}>
               <table className="w-full text-sm border-collapse">
                 <thead>
                   <tr style={{ background: "#121826" }}>
@@ -1201,6 +1202,87 @@ export default function WorkoutTracker() {
                 </tbody>
               </table>
             </div>
+
+            <div className="sm:hidden space-y-2">
+              {dayRows.length === 0 && (
+                <p className="text-center py-8 text-sm" style={{ color: "#5C6B8A" }}>
+                  No drills logged for this day. Load a group or add a drill row.
+                </p>
+              )}
+              {dayRows.map((row) => (
+                <div key={row.id} className="rounded-lg p-3" style={{ background: "#121826", border: `1px solid ${isLocked(date) ? GOLD : "#232B40"}`, opacity: row.skipped ? 0.6 : 1 }}>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex-1 min-w-0">
+                      <input
+                        value={row.name}
+                        onChange={(e) => updateRowNameLocal(row.id, e.target.value)}
+                        onBlur={(e) => commitRowName(row.id, e.target.value)}
+                        placeholder="Drill name"
+                        disabled={isLocked(date)}
+                        className="w-full bg-transparent outline-none text-sm font-medium"
+                        style={{ color: "#F5F7FA", textDecoration: row.skipped ? "line-through" : "none" }}
+                      />
+                      {row.skipped && (
+                        <span className="text-xs font-semibold" style={{ color: "#FF5C5C" }}>
+                          Skipped
+                        </span>
+                      )}
+                    </div>
+                    {!isLocked(date) && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => toggleSkip(row)}
+                          className="text-xs px-2 py-1 rounded"
+                          style={{ border: `1px solid ${row.skipped ? "#FF5C5C" : "#232B40"}`, color: row.skipped ? "#FF5C5C" : "#8B98B5" }}
+                        >
+                          {row.skipped ? "Undo" : "Skip"}
+                        </button>
+                        <button onClick={() => removeRow(row.id)} style={{ color: "#5C6B8A", padding: "4px" }} aria-label="Remove drill">
+                          <X size={16} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {!row.skipped && (
+                    <>
+                      <div className="grid text-center mb-1" style={{ gridTemplateColumns: "48px 1fr 1fr", gap: "6px", color: "#5C6B8A", fontSize: "10px" }}>
+                        <span />
+                        <span>Weight ({weightUnit})</span>
+                        <span>Reps</span>
+                      </div>
+                      {row.sets.map((st, si) => (
+                        <div key={si} className="grid items-center mb-1.5" style={{ gridTemplateColumns: "48px 1fr 1fr", gap: "6px" }}>
+                          <div className="text-center text-xs font-semibold rounded py-2" style={{ background: SET_TINTS[si].bg, color: SET_TINTS[si].text }}>
+                            Set {si + 1}
+                          </div>
+                          <input
+                            value={st.weight}
+                            onChange={(e) => updateSetLocal(row.id, si, "weight", e.target.value)}
+                            onBlur={() => commitSet(row.id, si)}
+                            placeholder={weightUnit}
+                            inputMode="decimal"
+                            disabled={isLocked(date)}
+                            className="w-full text-center rounded-md outline-none tabular-nums"
+                            style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", padding: "10px 4px", fontSize: "16px" }}
+                          />
+                          <input
+                            value={st.reps}
+                            onChange={(e) => updateSetLocal(row.id, si, "reps", e.target.value)}
+                            onBlur={() => commitSet(row.id, si)}
+                            placeholder="#"
+                            inputMode="numeric"
+                            disabled={isLocked(date)}
+                            className="w-full text-center rounded-md outline-none tabular-nums"
+                            style={{ background: "#0A0E1A", border: "1px solid #232B40", color: "#F5F7FA", padding: "10px 4px", fontSize: "16px" }}
+                          />
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+            </>
             )}
           </div>
         )}
